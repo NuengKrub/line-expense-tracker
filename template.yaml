@@ -53,7 +53,7 @@ Globals:
         DASHBOARD_URL: !If
           - HasCustomDomain
           - !Sub "https://${CustomDomainName}"
-          - !Sub "https://${DashboardDistribution.DomainName}"
+          - "https://expense.nuengkrub.com"
         ALLOWED_ORIGIN: "*"
 
 Resources:
@@ -180,7 +180,8 @@ Resources:
           - Id: S3Frontend
             DomainName: !GetAtt FrontendBucket.RegionalDomainName
             OriginAccessControlId: !Ref FrontendOAC
-            S3OriginConfig: {}
+            S3OriginConfig:
+              OriginAccessIdentity: ""
           - Id: HttpApiOrigin
             DomainName: !Sub "${ExpenseHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
             CustomOriginConfig:
