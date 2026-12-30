@@ -37,11 +37,13 @@ COMMAND_MAP: dict[str, str] = {
     "วันนี้": "summary_today",
     "today": "summary_today",
     "ลบ": "undo",
+    "ลบล่าสุด": "undo",
     "ยกเลิก": "undo",
     "undo": "undo",
     "เว็บ": "web",
     "กราฟ": "web",
     "ดูกราฟ": "web",
+    "เปิดกราฟ": "web",
     "ตาราง": "web",
     "dashboard": "web",
     "web": "web",
@@ -234,9 +236,10 @@ EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("รายจ่ายทั่วไป", ()),
 )
 
-# Matches trailing number with optional commas, decimals, and Thai currency suffix
+# Matches trailing number with optional commas, decimals, and Thai currency suffix.
+# Requires either whitespace or a non-digit character before the amount so phone numbers do not split.
 AMOUNT_TAIL_RE = re.compile(
-    r"^(?P<desc>.+?)\s*(?P<amount>\d{1,3}(?:,\d{3})+|\d+)(?P<dec>\.\d{1,2})?\s*(?:บาท|บ\.|฿|thb)?$",
+    r"^(?P<desc>.+?)(?:\s+|(?<=[^\d\s]))(?P<amount>\d{1,3}(?:,\d{3})+|\d+)(?P<dec>\.\d{1,2})?\s*(?:บาท|บ\.|฿|thb)?$",
     re.IGNORECASE,
 )
 
@@ -305,11 +308,28 @@ def _classify_tx_type(prefix: str, description: str) -> TxType:
     return "expense"
 
 
-def parse_message(text: str, prefixes: tuple[str, ...] | None = None) -> ParseResult:
+def _has_meaningful_text(description: str) -> bool:
+    if "7-11" in description:
+        return True
+    return any(ch.isalpha() for ch in description)
+
+
+def parse_message(
+    text: str,
+    prefixes: tuple[str, ...] | None = None,
+    *,
+    require_prefix: bool = True,
+) -> ParseResult:
     """Parse a raw LINE text message.
 
+    Args:
+        text: Raw message text from LINE or web quick-entry.
+        prefixes: Optional tuple of prefix strings (default: #, ., /, +, -).
+        require_prefix: When True (group chats), messages without a prefix are ignored.
+                        When False (1-on-1 personal chat with bot), prefix is optional.
+
     Returns:
-        - ParsedCommand for recognized commands (e.g. "#สรุป", "#ลบ")
+        - ParsedCommand for recognized commands (e.g. "สรุป", "#ลบ", "เปิดกราฟ")
         - ParsedTransaction for valid income/expense records
         - None for normal chat messages that should be ignored
     """
@@ -322,14 +342,18 @@ def parse_message(text: str, prefixes: tuple[str, ...] | None = None) -> ParseRe
 
     active_prefixes = prefixes or get_configured_prefixes()
     matched_prefix = next((p for p in active_prefixes if cleaned.startswith(p)), None)
-    if not matched_prefix:
+    if matched_prefix:
+        body = cleaned[len(matched_prefix) :].strip()
+    elif not require_prefix:
+        matched_prefix = ""
+        body = cleaned
+    else:
         return None
 
-    body = cleaned[len(matched_prefix) :].strip()
     if not body:
         return None
 
-    # 1. Check commands (exact match or command + space + argument, e.g., "#สรุป 2026-11")
+    # 1. Check commands (exact match or command + space + argument, e.g., "สรุป 2026-12")
     parts = body.split(" ", 1)
     cmd_key = parts[0].lower()
     if cmd_key in COMMAND_MAP:
@@ -343,11 +367,10 @@ def parse_message(text: str, prefixes: tuple[str, ...] | None = None) -> ParseRe
     # 2. Match description + trailing amount
     match = AMOUNT_TAIL_RE.match(body)
     if not match:
-        # Ignore casual hashtags without amounts (e.g. "#ไปเที่ยวทะเล")
         return None
 
     description = match.group("desc").strip(" :-=")
-    if not description:
+    if not description or not _has_meaningful_text(description):
         return None
 
     amount_str = match.group("amount").replace(",", "") + (match.group("dec") or "")

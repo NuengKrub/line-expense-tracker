@@ -39,6 +39,8 @@ const INCOME_CATEGORIES = [
 ];
 
 const state = {
+  ledger: "",
+  ledgers: [],
   month: getCurrentMonthBangkok(),
   chartMode: "daily", // "daily" | "monthly"
   filterType: "",
@@ -51,6 +53,7 @@ const state = {
 };
 
 const els = {
+  ledgerSelect: document.getElementById("ledgerSelect"),
   monthLabel: document.getElementById("monthLabel"),
   prevMonthBtn: document.getElementById("prevMonthBtn"),
   nextMonthBtn: document.getElementById("nextMonthBtn"),
@@ -171,12 +174,49 @@ async function apiFetch(path, options = {}) {
   return res.json();
 }
 
+function renderLedgerSelect() {
+  const items = [...state.ledgers];
+  if (!items.some((x) => x.ledger_id === "default")) {
+    items.push({ ledger_id: "default", display_name: "สมุดหลัก (เว็บ)" });
+  }
+  if (state.ledger && !items.some((x) => x.ledger_id === state.ledger)) {
+    items.unshift({ ledger_id: state.ledger, display_name: `ผู้ใช้ ${state.ledger.slice(-6)}` });
+  }
+
+  els.ledgerSelect.innerHTML = items
+    .map(
+      (l) =>
+        `<option value="${escapeHtml(l.ledger_id)}">👤 ${escapeHtml(l.display_name || l.ledger_id)}</option>`
+    )
+    .join("");
+  els.ledgerSelect.value = state.ledger || items[0].ledger_id;
+}
+
+async function loadLedgers() {
+  try {
+    const resp = await apiFetch("/api/ledgers");
+    state.ledgers = resp.ledgers || [];
+    if (!state.ledger) {
+      // Auto-select most recently active LINE user ledger if available
+      state.ledger = state.ledgers[0]?.ledger_id || "default";
+    }
+    renderLedgerSelect();
+  } catch (err) {
+    if (!state.ledger) state.ledger = "default";
+    renderLedgerSelect();
+    if (err.message === "Unauthorized") throw err;
+  }
+}
+
 async function refreshAll() {
   els.monthLabel.textContent = formatThaiMonth(state.month);
   try {
+    await loadLedgers();
+    const ledgerParam = encodeURIComponent(state.ledger || "default");
+    const monthParam = encodeURIComponent(state.month);
     const [summary, txResp] = await Promise.all([
-      apiFetch(`/api/summary?month=${encodeURIComponent(state.month)}`),
-      apiFetch(`/api/transactions?month=${encodeURIComponent(state.month)}`),
+      apiFetch(`/api/summary?ledger=${ledgerParam}&month=${monthParam}`),
+      apiFetch(`/api/transactions?ledger=${ledgerParam}&month=${monthParam}`),
     ]);
     state.summary = summary;
     state.transactions = txResp.items || [];
@@ -490,10 +530,10 @@ async function handleLineQuickSubmit(e) {
   try {
     const res = await apiFetch("/api/transactions", {
       method: "POST",
-      body: JSON.stringify({ message: msg }),
+      body: JSON.stringify({ message: msg, ledger: state.ledger || "default" }),
     });
     if (res.action === "ignored") {
-      showBotBanner(`ข้อความ "${msg}" ถูกข้าม (ต้องขึ้นต้นด้วย # . / + - และตามด้วยจำนวนเงิน เช่น #ค่ากาแฟ 75)`, true);
+      showBotBanner(`ข้อความ "${msg}" ถูกข้าม (ลองพิมพ์รายการตามด้วยจำนวนเงิน เช่น ค่าขนม 50 หรือ เงินเดือน 45000)`, true);
       return;
     }
     els.lineQuickInput.value = "";
@@ -512,7 +552,8 @@ async function handleLineQuickSubmit(e) {
 async function handleDelete(sk) {
   if (!confirm("ต้องการลบรายการนี้ใช่ไหมครับ?")) return;
   try {
-    await apiFetch(`/api/transactions?sk=${encodeURIComponent(sk)}`, { method: "DELETE" });
+    const ledgerParam = encodeURIComponent(state.ledger || "default");
+    await apiFetch(`/api/transactions?ledger=${ledgerParam}&sk=${encodeURIComponent(sk)}`, { method: "DELETE" });
     await refreshAll();
   } catch (err) {
     if (err.message !== "Unauthorized") {
@@ -554,6 +595,7 @@ async function handleManualAdd(e) {
   e.preventDefault();
   try {
     const payload = {
+      ledger: state.ledger || "default",
       type: els.addType.value,
       tx_date: els.addDate.value,
       description: els.addDesc.value.trim(),
@@ -578,11 +620,18 @@ async function handleManualAdd(e) {
 }
 
 function handleExportCsv() {
+  const ledgerParam = encodeURIComponent(state.ledger || "default");
   const tokenParam = state.pin ? `&token=${encodeURIComponent(state.pin)}` : "";
-  window.location.href = apiUrl(`/api/export?month=${encodeURIComponent(state.month)}${tokenParam}`);
+  window.location.href = apiUrl(`/api/export?ledger=${ledgerParam}&month=${encodeURIComponent(state.month)}${tokenParam}`);
 }
 
 function initEvents() {
+  els.ledgerSelect.addEventListener("change", () => {
+    state.ledger = els.ledgerSelect.value;
+    state.filterCategory = "";
+    refreshAll();
+  });
+
   els.prevMonthBtn.addEventListener("click", () => {
     state.month = shiftMonth(state.month, -1);
     refreshAll();
@@ -656,11 +705,14 @@ function initEvents() {
     await refreshAll();
   });
 
-  // Read optional ?token= from URL (e.g. from LINE bot link)
+  // Read optional ?token= and ?ledger= from URL (e.g. from LINE bot link)
   const urlParams = new URLSearchParams(window.location.search);
   if (urlParams.get("token")) {
     state.pin = urlParams.get("token");
     localStorage.setItem("expense_dashboard_pin", state.pin);
+  }
+  if (urlParams.get("ledger")) {
+    state.ledger = urlParams.get("ledger");
   }
 }
 

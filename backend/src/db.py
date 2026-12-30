@@ -1,6 +1,9 @@
 """Storage repository supporting Amazon DynamoDB (production) and SQLite (local/tests).
 
-All dates use Asia/Bangkok (UTC+7) so daily and monthly summaries align with Thailand time.
+Features:
+  - Per-user ledger isolation (PK = LEDGER#<userId>) so group chat users never mix data
+  - Lightweight ledger registry (PK = META#LEDGERS) for listing active users without table scans
+  - Asia/Bangkok (UTC+7) timestamps so daily/monthly summaries align with Thailand time
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from decimal import Decimal
 from typing import Any
 
 BANGKOK_TZ = timezone(timedelta(hours=7))
+LEDGER_META_PK = "META#LEDGERS"
 
 
 def now_bangkok() -> datetime:
@@ -43,6 +47,8 @@ def _normalize_item(item: dict[str, Any]) -> dict[str, Any]:
         "month": item["month"],
         "source": item.get("source", "line"),
         "user_id": item.get("user_id", ""),
+        "user_name": item.get("user_name", ""),
+        "chat_type": item.get("chat_type", "personal"),
         "created_at": item["created_at"],
     }
 
@@ -99,7 +105,6 @@ def compute_summary(
         else 0.0
     )
 
-    # Category breakdowns sorted descending
     expense_categories = []
     for cat, total in sorted(expense_cat_totals.items(), key=lambda kv: kv[1], reverse=True):
         pct = float((total / total_expense) * Decimal("100")) if total_expense > 0 else 0.0
@@ -126,7 +131,6 @@ def compute_summary(
             }
         )
 
-    # Build daily series sorted chronologically
     by_day = []
     running_net = Decimal("0.00")
     for date_str in sorted(daily_map.keys()):
@@ -147,7 +151,6 @@ def compute_summary(
     active_days = max(len({i["tx_date"] for i in month_items if i["type"] == "expense"}), 1)
     avg_daily_expense = _to_float(total_expense / Decimal(active_days)) if total_expense > 0 else 0.0
 
-    # Build 6-month trend
     months_window = _previous_months(month, 6)
     monthly_map: dict[str, dict[str, Decimal]] = {
         m: {"income": Decimal("0.00"), "expense": Decimal("0.00")} for m in months_window
@@ -196,6 +199,36 @@ class DynamoDBRepository:
         self._key = Key
         self._table = boto3.resource("dynamodb").Table(table_name)
 
+    def upsert_ledger(self, ledger_id: str, display_name: str = "", updated_at: str | None = None) -> None:
+        ts = updated_at or format_iso_bangkok()
+        label = display_name.strip() or ("สมุดหลัก" if ledger_id == "default" else f"ผู้ใช้ {ledger_id[-6:]}")
+        self._table.put_item(
+            Item={
+                "pk": LEDGER_META_PK,
+                "sk": f"LEDGER#{ledger_id}",
+                "ledger_id": ledger_id,
+                "display_name": label,
+                "updated_at": ts,
+            }
+        )
+
+    def list_ledgers(self) -> list[dict[str, str]]:
+        resp = self._table.query(
+            KeyConditionExpression=self._key("pk").eq(LEDGER_META_PK)
+            & self._key("sk").begins_with("LEDGER#")
+        )
+        ledgers = [
+            {
+                "ledger_id": str(item.get("ledger_id", "")),
+                "display_name": str(item.get("display_name", "")),
+                "updated_at": str(item.get("updated_at", "")),
+            }
+            for item in resp.get("Items", [])
+            if item.get("ledger_id")
+        ]
+        ledgers.sort(key=lambda x: x["updated_at"], reverse=True)
+        return ledgers
+
     def add_transaction(
         self,
         *,
@@ -207,6 +240,8 @@ class DynamoDBRepository:
         raw_text: str = "",
         source: str = "line",
         user_id: str = "",
+        user_name: str = "",
+        chat_type: str = "personal",
         created_at: str | None = None,
     ) -> dict[str, Any]:
         ts = created_at or format_iso_bangkok()
@@ -229,9 +264,12 @@ class DynamoDBRepository:
             "month": month,
             "source": source,
             "user_id": user_id,
+            "user_name": user_name,
+            "chat_type": chat_type,
             "created_at": ts,
         }
         self._table.put_item(Item=item)
+        self.upsert_ledger(ledger_id, user_name, ts)
         return _normalize_item(item)
 
     def list_by_prefix(self, ledger_id: str, date_prefix: str) -> list[dict[str, Any]]:
@@ -310,12 +348,44 @@ class SQLiteRepository:
                 month TEXT NOT NULL,
                 source TEXT NOT NULL DEFAULT 'line',
                 user_id TEXT NOT NULL DEFAULT '',
+                user_name TEXT NOT NULL DEFAULT '',
+                chat_type TEXT NOT NULL DEFAULT 'personal',
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (pk, sk)
             )
             """
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ledgers (
+                ledger_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
         self._conn.commit()
+
+    def upsert_ledger(self, ledger_id: str, display_name: str = "", updated_at: str | None = None) -> None:
+        ts = updated_at or format_iso_bangkok()
+        label = display_name.strip() or ("สมุดหลัก" if ledger_id == "default" else f"ผู้ใช้ {ledger_id[-6:]}")
+        self._conn.execute(
+            """
+            INSERT INTO ledgers (ledger_id, display_name, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(ledger_id) DO UPDATE SET
+                display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE ledgers.display_name END,
+                updated_at = excluded.updated_at
+            """,
+            (ledger_id, label, ts),
+        )
+        self._conn.commit()
+
+    def list_ledgers(self) -> list[dict[str, str]]:
+        rows = self._conn.execute(
+            "SELECT ledger_id, display_name, updated_at FROM ledgers ORDER BY updated_at DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def add_transaction(
         self,
@@ -328,6 +398,8 @@ class SQLiteRepository:
         raw_text: str = "",
         source: str = "line",
         user_id: str = "",
+        user_name: str = "",
+        chat_type: str = "personal",
         created_at: str | None = None,
     ) -> dict[str, Any]:
         ts = created_at or format_iso_bangkok()
@@ -341,12 +413,13 @@ class SQLiteRepository:
         self._conn.execute(
             """
             INSERT INTO transactions
-            (pk, sk, tx_id, type, category, description, amount, raw_text, tx_date, month, source, user_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (pk, sk, tx_id, type, category, description, amount, raw_text, tx_date, month, source, user_id, user_name, chat_type, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (pk, sk, tx_id, tx_type, category, description, amt, raw_text, tx_date, month, source, user_id, ts),
+            (pk, sk, tx_id, tx_type, category, description, amt, raw_text, tx_date, month, source, user_id, user_name, chat_type, ts),
         )
         self._conn.commit()
+        self.upsert_ledger(ledger_id, user_name, ts)
         return _normalize_item(
             {
                 "pk": pk,
@@ -361,6 +434,8 @@ class SQLiteRepository:
                 "month": month,
                 "source": source,
                 "user_id": user_id,
+                "user_name": user_name,
+                "chat_type": chat_type,
                 "created_at": ts,
             }
         )

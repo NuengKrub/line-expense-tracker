@@ -28,15 +28,20 @@ Parameters:
     Type: String
     Default: ""
     Description: ACM Certificate ARN in us-east-1 covering CustomDomainName
+  DashboardBaseUrl:
+    Type: String
+    Default: ""
+    Description: Optional explicit Dashboard URL for LINE bot links (e.g. https://dxxxx.cloudfront.net before custom domain)
   MessagePrefixes:
     Type: String
     Default: "#,.,/,+,-"
-    Description: Comma-separated message prefixes that trigger expense/income parsing
+    Description: Comma-separated message prefixes that trigger expense/income parsing in group chats
 
 Conditions:
   HasCustomDomain: !And
     - !Not [!Equals [!Ref CustomDomainName, ""]]
     - !Not [!Equals [!Ref AcmCertificateArn, ""]]
+  HasDashboardBaseUrl: !Not [!Equals [!Ref DashboardBaseUrl, ""]]
 
 Globals:
   Function:
@@ -53,7 +58,10 @@ Globals:
         DASHBOARD_URL: !If
           - HasCustomDomain
           - !Sub "https://${CustomDomainName}"
-          - "https://expense.nuengkrub.com"
+          - !If
+            - HasDashboardBaseUrl
+            - !Ref DashboardBaseUrl
+            - "https://expense.nuengkrub.com"
         ALLOWED_ORIGIN: "*"
 
 Resources:

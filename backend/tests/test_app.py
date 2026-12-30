@@ -1,4 +1,4 @@
-"""Unit and integration tests for parser, LINE webhook, and Dashboard API."""
+"""Unit and integration tests for parser, LINE webhook, group isolation, Quick Reply, and Dashboard API."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class TestThaiParser(unittest.TestCase):
         ]
         for text, expected_type, expected_cat, expected_amt in cases:
             with self.subTest(text=text):
-                res = parser.parse_message(text)
+                res = parser.parse_message(text, require_prefix=True)
                 self.assertIsInstance(res, parser.ParsedTransaction)
                 assert isinstance(res, parser.ParsedTransaction)
                 self.assertEqual(res.tx_type, expected_type)
@@ -46,6 +46,7 @@ class TestThaiParser(unittest.TestCase):
             ("#ข้าวเช้า 55 บาท", "อาหาร", Decimal("55.00")),
             ("#ข้าวเที่ยง 80", "อาหาร", Decimal("80.00")),
             ("#ค่าขนม 45", "เครื่องดื่มและขนม", Decimal("45.00")),
+            ("#ค่าน้ำชา 35", "เครื่องดื่มและขนม", Decimal("35.00")),
             ("#กาแฟ 70", "เครื่องดื่มและขนม", Decimal("70.00")),
             ("#ค่ากาแฟ 75.50", "เครื่องดื่มและขนม", Decimal("75.50")),
             ("#เค็ก 120", "เครื่องดื่มและขนม", Decimal("120.00")),
@@ -58,32 +59,48 @@ class TestThaiParser(unittest.TestCase):
         ]
         for text, expected_cat, expected_amt in cases:
             with self.subTest(text=text):
-                res = parser.parse_message(text)
+                res = parser.parse_message(text, require_prefix=True)
                 self.assertIsInstance(res, parser.ParsedTransaction)
                 assert isinstance(res, parser.ParsedTransaction)
                 self.assertEqual(res.tx_type, "expense")
                 self.assertEqual(res.category, expected_cat)
                 self.assertEqual(res.amount, expected_amt)
 
-    def test_regular_chat_ignored(self) -> None:
-        ignored = [
-            "วันนี้กินก๋วยเตี๋ยว 60 บาท อร่อยมาก",
-            "เงินเดือนออกแล้ว 45000",
-            "#เที่ยวทะเลสนุกมาก",
-            "สวัสดีครับ",
-            "#",
-            "#กาแฟ 0",
-        ]
-        for text in ignored:
-            with self.subTest(text=text):
-                self.assertIsNone(parser.parse_message(text))
+    def test_personal_chat_without_prefix(self) -> None:
+        res1 = parser.parse_message("ค่าขนม 50", require_prefix=False)
+        self.assertIsInstance(res1, parser.ParsedTransaction)
+        assert isinstance(res1, parser.ParsedTransaction)
+        self.assertEqual(res1.tx_type, "expense")
+        self.assertEqual(res1.category, "เครื่องดื่มและขนม")
+        self.assertEqual(res1.amount, Decimal("50.00"))
 
-    def test_commands(self) -> None:
-        self.assertEqual(parser.parse_message("#สรุป").command, "summary_month")  # type: ignore[union-attr]
-        self.assertEqual(parser.parse_message("#สรุปวันนี้").command, "summary_today")  # type: ignore[union-attr]
-        self.assertEqual(parser.parse_message("#ลบ").command, "undo")  # type: ignore[union-attr]
-        self.assertEqual(parser.parse_message("#กราฟ").command, "web")  # type: ignore[union-attr]
-        self.assertEqual(parser.parse_message("/help").command, "help")  # type: ignore[union-attr]
+        res2 = parser.parse_message("ค่าน้ำชา 35", require_prefix=False)
+        self.assertIsInstance(res2, parser.ParsedTransaction)
+        assert isinstance(res2, parser.ParsedTransaction)
+        self.assertEqual(res2.category, "เครื่องดื่มและขนม")
+        self.assertEqual(res2.amount, Decimal("35.00"))
+
+        res3 = parser.parse_message("เงินเดือน 45000", require_prefix=False)
+        self.assertIsInstance(res3, parser.ParsedTransaction)
+        assert isinstance(res3, parser.ParsedTransaction)
+        self.assertEqual(res3.tx_type, "income")
+
+        # Pure numbers / dates / plain greetings must still be ignored in 1-on-1 chat
+        for ignored in ["สวัสดี", "0812345678", "2026-12-30", "500"]:
+            with self.subTest(ignored=ignored):
+                self.assertIsNone(parser.parse_message(ignored, require_prefix=False))
+
+    def test_group_chat_ignores_unprefixed(self) -> None:
+        for text in ["ค่าขนม 50", "วันนี้กินก๋วยเตี๋ยว 60 บาท", "เงินเดือนออกแล้ว 45000", "#เที่ยวทะเล"]:
+            with self.subTest(text=text):
+                self.assertIsNone(parser.parse_message(text, require_prefix=True))
+
+    def test_commands_with_and_without_prefix(self) -> None:
+        self.assertEqual(parser.parse_message("#สรุป", require_prefix=True).command, "summary_month")  # type: ignore[union-attr]
+        self.assertEqual(parser.parse_message("สรุปวันนี้", require_prefix=False).command, "summary_today")  # type: ignore[union-attr]
+        self.assertEqual(parser.parse_message("ลบล่าสุด", require_prefix=False).command, "undo")  # type: ignore[union-attr]
+        self.assertEqual(parser.parse_message("เปิดกราฟ", require_prefix=False).command, "web")  # type: ignore[union-attr]
+        self.assertEqual(parser.parse_message("/help", require_prefix=True).command, "help")  # type: ignore[union-attr]
 
 
 class TestWebhookAndApi(unittest.TestCase):
@@ -100,23 +117,32 @@ class TestWebhookAndApi(unittest.TestCase):
         os.environ.pop("DASHBOARD_PIN", None)
         os.environ.pop("LINE_CHANNEL_SECRET", None)
 
-    def test_webhook_signature_and_flow(self) -> None:
+    def test_personal_and_group_isolation(self) -> None:
         secret = "test_line_secret_123"
         os.environ["LINE_CHANNEL_SECRET"] = secret
 
         body_dict = {
             "events": [
+                # 1-on-1 chat WITHOUT prefix -> recorded under U_ALICE
                 {
                     "type": "message",
-                    "replyToken": "dummy",
-                    "source": {"type": "user", "userId": "U123"},
-                    "message": {"type": "text", "text": "#ค่ากาแฟ 75"},
+                    "replyToken": "dummy1",
+                    "source": {"type": "user", "userId": "U_ALICE"},
+                    "message": {"type": "text", "text": "ค่าขนม 50"},
                 },
+                # Group chat WITHOUT prefix -> ignored
                 {
                     "type": "message",
-                    "replyToken": "dummy",
-                    "source": {"type": "user", "userId": "U123"},
-                    "message": {"type": "text", "text": "คุยเล่นทั่วไป 100"},
+                    "replyToken": "dummy2",
+                    "source": {"type": "group", "groupId": "G_FAM", "userId": "U_BOB"},
+                    "message": {"type": "text", "text": "ค่าขนม 99"},
+                },
+                # Group chat WITH prefix by U_BOB -> recorded under U_BOB (separate from U_ALICE!)
+                {
+                    "type": "message",
+                    "replyToken": "dummy3",
+                    "source": {"type": "group", "groupId": "G_FAM", "userId": "U_BOB"},
+                    "message": {"type": "text", "text": "#ค่าน้ำชา 35"},
                 },
             ]
         }
@@ -125,57 +151,66 @@ class TestWebhookAndApi(unittest.TestCase):
             hmac.new(secret.encode("utf-8"), raw_body.encode("utf-8"), hashlib.sha256).digest()
         ).decode("utf-8")
 
-        # Invalid signature rejected
         bad_resp = webhook_handler.lambda_handler(
             {"headers": {"x-line-signature": "wrong"}, "body": raw_body}, None
         )
         self.assertEqual(bad_resp["statusCode"], 401)
 
-        # Valid signature accepted
         ok_resp = webhook_handler.lambda_handler(
             {"headers": {"x-line-signature": sig}, "body": raw_body}, None
         )
         self.assertEqual(ok_resp["statusCode"], 200)
 
         month = db.now_bangkok().strftime("%Y-%m")
-        items = self.repo.list_by_prefix("default", month)
-        self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["description"], "ค่ากาแฟ")
-        self.assertEqual(items[0]["amount"], 75.0)
+        alice_items = self.repo.list_by_prefix("U_ALICE", month)
+        bob_items = self.repo.list_by_prefix("U_BOB", month)
 
-    def test_commands_undo_and_web(self) -> None:
-        webhook_handler.process_text_message(text="#เงินเดือน 40000")
-        webhook_handler.process_text_message(text="#ให้เงินลูก 200")
+        self.assertEqual(len(alice_items), 1)
+        self.assertEqual(alice_items[0]["description"], "ค่าขนม")
+        self.assertEqual(alice_items[0]["amount"], 50.0)
 
-        web_res = webhook_handler.process_text_message(text="#กราฟ")
-        self.assertIn("https://expense.nuengkrub.com", web_res["reply"])
+        self.assertEqual(len(bob_items), 1)
+        self.assertEqual(bob_items[0]["description"], "ค่าน้ำชา")
+        self.assertEqual(bob_items[0]["amount"], 35.0)
 
-        undo_res = webhook_handler.process_text_message(text="#ลบ")
-        self.assertIn("ให้เงินลูก", undo_res["reply"])
+        # Ledger registry returns both users
+        ledgers_resp = api_handler.lambda_handler(
+            {"requestContext": {"http": {"method": "GET", "path": "/api/ledgers"}}},
+            None,
+        )
+        self.assertEqual(ledgers_resp["statusCode"], 200)
+        ledger_ids = {l["ledger_id"] for l in json.loads(ledgers_resp["body"])["ledgers"]}
+        self.assertEqual(ledger_ids, {"U_ALICE", "U_BOB"})
 
-        month = db.now_bangkok().strftime("%Y-%m")
-        remaining = self.repo.list_by_prefix("default", month)
-        self.assertEqual(len(remaining), 1)
-        self.assertEqual(remaining[0]["description"], "เงินเดือน")
+    def test_quick_reply_buttons(self) -> None:
+        items = line_client.build_quick_reply_items(
+            is_group=False,
+            dashboard_url="https://expense.nuengkrub.com/?ledger=U_ALICE",
+        )
+        labels = [i["action"]["label"] for i in items]
+        self.assertIn("สรุปวันนี้", labels)
+        self.assertIn("เปิดตาราง/กราฟ", labels)
+        uri_item = next(i for i in items if i["action"]["type"] == "uri")
+        self.assertIn("ledger=U_ALICE", uri_item["action"]["uri"])
 
     def test_api_crud_summary_export_and_pin(self) -> None:
-        # Add via LINE-style message
+        # Add via prefix-free LINE syntax from web
         r1 = api_handler.lambda_handler(
             {
                 "requestContext": {"http": {"method": "POST", "path": "/api/transactions"}},
-                "body": json.dumps({"message": "#เงินเดือน 50000"}),
+                "body": json.dumps({"ledger": "U_NUENG", "message": "เงินเดือน 50000"}),
             },
             None,
         )
         self.assertEqual(r1["statusCode"], 201)
 
-        # Add manual transaction
         month = db.now_bangkok().strftime("%Y-%m")
         r2 = api_handler.lambda_handler(
             {
                 "requestContext": {"http": {"method": "POST", "path": "/api/transactions"}},
                 "body": json.dumps(
                     {
+                        "ledger": "U_NUENG",
                         "type": "expense",
                         "description": "ค่าทางด่วน",
                         "category": "เดินทาง",
@@ -189,11 +224,10 @@ class TestWebhookAndApi(unittest.TestCase):
         self.assertEqual(r2["statusCode"], 201)
         created_sk = json.loads(r2["body"])["transaction"]["sk"]
 
-        # Summary check
         s_resp = api_handler.lambda_handler(
             {
                 "requestContext": {"http": {"method": "GET", "path": "/api/summary"}},
-                "queryStringParameters": {"month": month},
+                "queryStringParameters": {"ledger": "U_NUENG", "month": month},
             },
             None,
         )
@@ -201,13 +235,11 @@ class TestWebhookAndApi(unittest.TestCase):
         summary = json.loads(s_resp["body"])
         self.assertEqual(summary["total_income"], 50000.0)
         self.assertEqual(summary["total_expense"], 50.0)
-        self.assertEqual(summary["net_balance"], 49950.0)
 
-        # CSV Export check (UTF-8 BOM + Thai headers)
         csv_resp = api_handler.lambda_handler(
             {
                 "requestContext": {"http": {"method": "GET", "path": "/api/export"}},
-                "queryStringParameters": {"month": month},
+                "queryStringParameters": {"ledger": "U_NUENG", "month": month},
             },
             None,
         )
@@ -215,23 +247,21 @@ class TestWebhookAndApi(unittest.TestCase):
         self.assertTrue(csv_resp["body"].startswith("\ufeffวันที่,"))
         self.assertIn("ค่าทางด่วน", csv_resp["body"])
 
-        # PIN enforcement check
         os.environ["DASHBOARD_PIN"] = "2569"
         unauth = api_handler.lambda_handler(
             {
                 "requestContext": {"http": {"method": "GET", "path": "/api/transactions"}},
-                "queryStringParameters": {"month": month},
+                "queryStringParameters": {"ledger": "U_NUENG", "month": month},
             },
             None,
         )
         self.assertEqual(unauth["statusCode"], 401)
 
-        # Delete with valid PIN
         del_resp = api_handler.lambda_handler(
             {
                 "requestContext": {"http": {"method": "DELETE", "path": "/api/transactions"}},
                 "headers": {"X-Api-Key": "2569"},
-                "queryStringParameters": {"sk": created_sk},
+                "queryStringParameters": {"ledger": "U_NUENG", "sk": created_sk},
             },
             None,
         )

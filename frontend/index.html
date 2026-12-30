@@ -22,6 +22,10 @@
       </div>
 
       <div class="topbar-controls">
+        <select id="ledgerSelect" class="select-input ledger-select" aria-label="เลือกสมุดบัญชีผู้ใช้งาน" title="สลับดูข้อมูลรายบุคคล">
+          <option value="default">สมุดหลัก</option>
+        </select>
+
         <div class="month-picker" role="group" aria-label="เลือกเดือน">
           <button id="prevMonthBtn" class="icon-btn" type="button" title="เดือนก่อนหน้า" aria-label="เดือนก่อนหน้า">‹</button>
           <span id="monthLabel" class="month-label">ธันวาคม 2569</span>
@@ -45,7 +49,7 @@
             id="lineQuickInput"
             type="text"
             class="quick-input"
-            placeholder="พิมพ์เหมือนใน LINE เช่น #ค่ากาแฟ 75, #เงินเดือน 45000, #ให้เงินลูก 200 หรือ #ลบ"
+            placeholder="พิมพ์เหมือนในแชทส่วนตัว LINE เช่น ค่าขนม 50, ค่าน้ำชา 35, เงินเดือน 45000 หรือ ลบล่าสุด"
             autocomplete="off"
           />
         </div>
@@ -53,13 +57,13 @@
       </form>
       <div class="quick-chips" aria-label="ตัวอย่างข้อความลัด">
         <span class="chips-label">ลองกดพิมพ์:</span>
-        <button type="button" class="chip" data-sample="#ค่าเตี๋ยว 60">#ค่าเตี๋ยว 60</button>
-        <button type="button" class="chip" data-sample="#ข้าวเช้า 55">#ข้าวเช้า 55</button>
-        <button type="button" class="chip" data-sample="#กาแฟ 75">#กาแฟ 75</button>
-        <button type="button" class="chip" data-sample="#เค็ก 120">#เค็ก 120</button>
-        <button type="button" class="chip" data-sample="#ค่าทางด่วน 50">#ค่าทางด่วน 50</button>
-        <button type="button" class="chip" data-sample="#ให้เงินลูก 200">#ให้เงินลูก 200</button>
-        <button type="button" class="chip chip-income" data-sample="#เงินเก็บ 5000">#เงินเก็บ 5000</button>
+        <button type="button" class="chip" data-sample="ค่าขนม 50">ค่าขนม 50</button>
+        <button type="button" class="chip" data-sample="ค่าน้ำชา 35">ค่าน้ำชา 35</button>
+        <button type="button" class="chip" data-sample="ค่าเตี๋ยว 60">ค่าเตี๋ยว 60</button>
+        <button type="button" class="chip" data-sample="กาแฟ 75">กาแฟ 75</button>
+        <button type="button" class="chip" data-sample="ค่าทางด่วน 50">ค่าทางด่วน 50</button>
+        <button type="button" class="chip" data-sample="ให้เงินลูก 200">ให้เงินลูก 200</button>
+        <button type="button" class="chip chip-income" data-sample="เงินเก็บ 5000">เงินเก็บ 5000</button>
       </div>
       <div id="botReplyBanner" class="bot-reply hidden" role="status" aria-live="polite"></div>
     </section>

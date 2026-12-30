@@ -106,6 +106,12 @@ body {
   flex-wrap: wrap;
 }
 
+.ledger-select {
+  max-width: 190px;
+  font-weight: 600;
+  background-color: var(--surface-subtle);
+}
+
 .month-picker {
   display: inline-flex;
   align-items: center;
