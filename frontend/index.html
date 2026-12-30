@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>บันทึกการเงิน · nuengkrub.com — ตารางและกราฟรายรับ-รายจ่าย</title>
+  <meta name="description" content="แดชบอร์ดสรุปรายรับ-รายจ่ายจาก LINE Bot พร้อมตารางรายการ กราฟเปรียบเทียบรายวัน-รายเดือน และสัดส่วนหมวดหมู่" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">฿</div>
+        <div>
+          <h1 class="brand-title">บันทึกการเงิน</h1>
+          <p class="brand-subtitle">expense.nuengkrub.com · LINE + AWS</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="month-picker" role="group" aria-label="เลือกเดือน">
+          <button id="prevMonthBtn" class="icon-btn" type="button" title="เดือนก่อนหน้า" aria-label="เดือนก่อนหน้า">‹</button>
+          <span id="monthLabel" class="month-label">ธันวาคม 2569</span>
+          <button id="nextMonthBtn" class="icon-btn" type="button" title="เดือนถัดไป" aria-label="เดือนถัดไป">›</button>
+        </div>
+
+        <button id="openAddModalBtn" class="btn btn-primary" type="button">+ เพิ่มรายการ</button>
+        <button id="exportCsvBtn" class="btn btn-secondary" type="button">Export CSV</button>
+        <button id="openSettingsBtn" class="icon-btn settings-btn" type="button" title="ตั้งค่าการเชื่อมต่อ / PIN" aria-label="ตั้งค่าการเชื่อมต่อ">⚙</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- LINE-Style Quick Input Bar -->
+    <section class="quick-bar card" aria-label="บันทึกด่วนแบบข้อความ LINE">
+      <form id="lineQuickForm" class="quick-form">
+        <div class="quick-input-wrap">
+          <span class="line-tag" aria-hidden="true">LINE</span>
+          <input
+            id="lineQuickInput"
+            type="text"
+            class="quick-input"
+            placeholder="พิมพ์เหมือนใน LINE เช่น #ค่ากาแฟ 75, #เงินเดือน 45000, #ให้เงินลูก 200 หรือ #ลบ"
+            autocomplete="off"
+          />
+        </div>
+        <button type="submit" class="btn btn-primary">ส่งข้อความ</button>
+      </form>
+      <div class="quick-chips" aria-label="ตัวอย่างข้อความลัด">
+        <span class="chips-label">ลองกดพิมพ์:</span>
+        <button type="button" class="chip" data-sample="#ค่าเตี๋ยว 60">#ค่าเตี๋ยว 60</button>
+        <button type="button" class="chip" data-sample="#ข้าวเช้า 55">#ข้าวเช้า 55</button>
+        <button type="button" class="chip" data-sample="#กาแฟ 75">#กาแฟ 75</button>
+        <button type="button" class="chip" data-sample="#เค็ก 120">#เค็ก 120</button>
+        <button type="button" class="chip" data-sample="#ค่าทางด่วน 50">#ค่าทางด่วน 50</button>
+        <button type="button" class="chip" data-sample="#ให้เงินลูก 200">#ให้เงินลูก 200</button>
+        <button type="button" class="chip chip-income" data-sample="#เงินเก็บ 5000">#เงินเก็บ 5000</button>
+      </div>
+      <div id="botReplyBanner" class="bot-reply hidden" role="status" aria-live="polite"></div>
+    </section>
+
+    <!-- KPI Summary Strip -->
+    <section class="kpi-grid" aria-label="สรุปยอดประจำเดือน">
+      <article class="card kpi-card">
+        <p class="kpi-label">รายรับรวม</p>
+        <p id="kpiIncome" class="kpi-value text-income">0 ฿</p>
+        <p id="kpiIncomeSub" class="kpi-sub">0 รายการรับเข้า</p>
+      </article>
+      <article class="card kpi-card">
+        <p class="kpi-label">รายจ่ายรวม</p>
+        <p id="kpiExpense" class="kpi-value text-expense">0 ฿</p>
+        <p id="kpiExpenseSub" class="kpi-sub">0 รายการจ่ายออก</p>
+      </article>
+      <article class="card kpi-card">
+        <p class="kpi-label">คงเหลือสุทธิ</p>
+        <p id="kpiNet" class="kpi-value">0 ฿</p>
+        <p id="kpiSavingsRate" class="kpi-sub">อัตราการออม 0%</p>
+      </article>
+      <article class="card kpi-card">
+        <p class="kpi-label">เฉลี่ยรายจ่าย / วัน</p>
+        <p id="kpiAvgDaily" class="kpi-value">0 ฿</p>
+        <p id="kpiTxCount" class="kpi-sub">ทั้งหมด 0 รายการ</p>
+      </article>
+    </section>
+
+    <!-- Charts Section -->
+    <section class="charts-grid" aria-label="กราฟวิเคราะห์รายรับ-รายจ่าย">
+      <article class="card chart-card chart-card-wide">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">กราฟเปรียบเทียบรายรับ-รายจ่าย</h2>
+            <p id="barChartSubtitle" class="card-subtitle">แสดงยอดรายรับและรายจ่ายแยกตามวันในเดือน</p>
+          </div>
+          <div class="segmented" role="tablist" aria-label="ช่วงเวลากราฟ">
+            <button id="modeDailyBtn" class="seg-btn active" type="button" role="tab" aria-selected="true">รายวัน</button>
+            <button id="modeMonthlyBtn" class="seg-btn" type="button" role="tab" aria-selected="false">6 เดือน</button>
+          </div>
+        </div>
+        <div class="chart-legend-inline">
+          <span><i class="dot dot-income"></i> รายรับ</span>
+          <span><i class="dot dot-expense"></i> รายจ่าย</span>
+        </div>
+        <div id="barChartContainer" class="chart-stage"></div>
+      </article>
+
+      <article class="card chart-card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">สัดส่วนรายจ่ายตามหมวดหมู่</h2>
+            <p class="card-subtitle">คลิกหมวดหมู่เพื่อกรองตารางด้านล่าง</p>
+          </div>
+        </div>
+        <div class="donut-layout">
+          <div id="donutChartContainer" class="donut-stage"></div>
+          <ul id="categoryBreakdownList" class="cat-list"></ul>
+        </div>
+      </article>
+    </section>
+
+    <!-- Transactions Table -->
+    <section class="card table-card" aria-label="ตารางบันทึกรายการ">
+      <div class="table-toolbar">
+        <div>
+          <h2 class="card-title">ตารางรายการทั้งหมด</h2>
+          <p id="tableCountMeta" class="card-subtitle">กำลังโหลดข้อมูล...</p>
+        </div>
+
+        <div class="filter-controls">
+          <div class="segmented" role="group" aria-label="กรองประเภท">
+            <button class="seg-btn active" type="button" data-filter-type="">ทั้งหมด</button>
+            <button class="seg-btn" type="button" data-filter-type="income">รายรับ</button>
+            <button class="seg-btn" type="button" data-filter-type="expense">รายจ่าย</button>
+          </div>
+
+          <select id="categoryFilter" class="select-input" aria-label="กรองหมวดหมู่">
+            <option value="">ทุกหมวดหมู่</option>
+          </select>
+
+          <input
+            id="searchInput"
+            type="search"
+            class="text-input search-input"
+            placeholder="ค้นหา เช่น กาแฟ, เตี๋ยว, เงินเดือน..."
+            aria-label="ค้นหารายการ"
+          />
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="tx-table">
+          <thead>
+            <tr>
+              <th>วันที่ / เวลา</th>
+              <th>รายการ</th>
+              <th>หมวดหมู่</th>
+              <th>ประเภท</th>
+              <th class="col-amount">จำนวนเงิน (฿)</th>
+              <th class="col-action">จัดการ</th>
+            </tr>
+          </thead>
+          <tbody id="txTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Manual Add Transaction Modal -->
+  <div id="addModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
+    <div class="modal-panel card">
+      <div class="modal-header">
+        <h2 id="addModalTitle" class="card-title">เพิ่มรายการใหม่</h2>
+        <button id="closeAddModalBtn" class="icon-btn" type="button" aria-label="ปิดหน้าต่าง">✕</button>
+      </div>
+      <form id="manualAddForm" class="modal-form">
+        <div class="field-row">
+          <label class="field">
+            <span>ประเภท</span>
+            <select id="addType" class="select-input">
+              <option value="expense">รายจ่าย (เงินออก)</option>
+              <option value="income">รายรับ (เงินเข้า)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>วันที่</span>
+            <input id="addDate" type="date" class="text-input" required />
+          </label>
+        </div>
+
+        <label class="field">
+          <span>รายละเอียดรายการ</span>
+          <input id="addDesc" type="text" class="text-input" placeholder="เช่น ค่ากาแฟ, ค่าทางด่วน, เงินเดือน" required />
+        </label>
+
+        <div class="field-row">
+          <label class="field">
+            <span>หมวดหมู่</span>
+            <select id="addCategory" class="select-input"></select>
+          </label>
+          <label class="field">
+            <span>จำนวนเงิน (บาท)</span>
+            <input id="addAmount" type="number" step="0.01" min="0.01" class="text-input" placeholder="0.00" required />
+          </label>
+        </div>
+
+        <div class="modal-actions">
+          <button id="cancelAddBtn" type="button" class="btn btn-secondary">ยกเลิก</button>
+          <button type="submit" class="btn btn-primary">บันทึกรายการ</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Settings / PIN Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-panel card">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle" class="card-title">ตั้งค่าการเชื่อมต่อ AWS &amp; PIN</h2>
+        <button id="closeSettingsBtn" class="icon-btn" type="button" aria-label="ปิดหน้าต่าง">✕</button>
+      </div>
+      <form id="settingsForm" class="modal-form">
+        <label class="field">
+          <span>API Base URL (เว้นว่างเพื่อใช้โดเมนปัจจุบัน)</span>
+          <input id="apiBaseInput" type="url" class="text-input" placeholder="https://expense.nuengkrub.com" />
+        </label>
+        <label class="field">
+          <span>Dashboard PIN (ถ้าตั้งค่าไว้ใน AWS Lambda)</span>
+          <input id="pinInput" type="password" class="text-input" placeholder="ใส่รหัส PIN ส่วนตัว" />
+        </label>
+        <p id="settingsStatus" class="helper-text"></p>
+        <div class="modal-actions">
+          <button id="cancelSettingsBtn" type="button" class="btn btn-secondary">ปิด</button>
+          <button type="submit" class="btn btn-primary">บันทึกและเชื่อมต่อ</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Hover Tooltip for Charts -->
+  <div id="chartTooltip" class="chart-tooltip hidden" role="tooltip"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

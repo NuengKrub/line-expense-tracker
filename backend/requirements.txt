@@ -1,0 +1,3 @@
+# boto3 is pre-installed in the AWS Lambda Python 3.12 runtime.
+# Keep this file for AWS SAM build compatibility and local AWS development.
+boto3>=1.34.0

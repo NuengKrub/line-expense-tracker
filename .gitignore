@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.aws-sam/
+samconfig.toml
+local_expenses.db
+*.sqlite
+*.sqlite3
+.env
+.DS_Store

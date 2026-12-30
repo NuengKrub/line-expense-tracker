@@ -1,0 +1,435 @@
+"""Storage repository supporting Amazon DynamoDB (production) and SQLite (local/tests).
+
+All dates use Asia/Bangkok (UTC+7) so daily and monthly summaries align with Thailand time.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import uuid
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any
+
+BANGKOK_TZ = timezone(timedelta(hours=7))
+
+
+def now_bangkok() -> datetime:
+    return datetime.now(BANGKOK_TZ)
+
+
+def format_iso_bangkok(dt: datetime | None = None) -> str:
+    current = dt.astimezone(BANGKOK_TZ) if dt else now_bangkok()
+    return current.replace(microsecond=0).isoformat()
+
+
+def _to_float(val: Any) -> float:
+    return round(float(Decimal(str(val))), 2)
+
+
+def _normalize_item(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "pk": item["pk"],
+        "sk": item["sk"],
+        "tx_id": item["tx_id"],
+        "type": item["type"],
+        "category": item["category"],
+        "description": item["description"],
+        "amount": _to_float(item["amount"]),
+        "raw_text": item.get("raw_text", ""),
+        "tx_date": item["tx_date"],
+        "month": item["month"],
+        "source": item.get("source", "line"),
+        "user_id": item.get("user_id", ""),
+        "created_at": item["created_at"],
+    }
+
+
+def _previous_months(month: str, count: int = 6) -> list[str]:
+    year, mon = map(int, month.split("-"))
+    months: list[str] = []
+    for _ in range(count):
+        months.append(f"{year:04d}-{mon:02d}")
+        mon -= 1
+        if mon == 0:
+            mon = 12
+            year -= 1
+    months.reverse()
+    return months
+
+
+def compute_summary(
+    month_items: list[dict[str, Any]],
+    trend_items: list[dict[str, Any]],
+    month: str,
+) -> dict[str, Any]:
+    """Compute KPIs, daily chart series, category breakdown, and 6-month trend."""
+    total_income = Decimal("0.00")
+    total_expense = Decimal("0.00")
+
+    expense_cat_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    expense_cat_counts: dict[str, int] = defaultdict(int)
+    income_cat_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    income_cat_counts: dict[str, int] = defaultdict(int)
+
+    daily_map: dict[str, dict[str, Decimal]] = defaultdict(
+        lambda: {"income": Decimal("0.00"), "expense": Decimal("0.00")}
+    )
+
+    for item in month_items:
+        amt = Decimal(str(item["amount"]))
+        day_key = item["tx_date"]
+        if item["type"] == "income":
+            total_income += amt
+            income_cat_totals[item["category"]] += amt
+            income_cat_counts[item["category"]] += 1
+            daily_map[day_key]["income"] += amt
+        else:
+            total_expense += amt
+            expense_cat_totals[item["category"]] += amt
+            expense_cat_counts[item["category"]] += 1
+            daily_map[day_key]["expense"] += amt
+
+    net_balance = total_income - total_expense
+    savings_rate = (
+        float((net_balance / total_income) * Decimal("100"))
+        if total_income > 0
+        else 0.0
+    )
+
+    # Category breakdowns sorted descending
+    expense_categories = []
+    for cat, total in sorted(expense_cat_totals.items(), key=lambda kv: kv[1], reverse=True):
+        pct = float((total / total_expense) * Decimal("100")) if total_expense > 0 else 0.0
+        expense_categories.append(
+            {
+                "category": cat,
+                "type": "expense",
+                "total": _to_float(total),
+                "count": expense_cat_counts[cat],
+                "pct": round(pct, 1),
+            }
+        )
+
+    income_categories = []
+    for cat, total in sorted(income_cat_totals.items(), key=lambda kv: kv[1], reverse=True):
+        pct = float((total / total_income) * Decimal("100")) if total_income > 0 else 0.0
+        income_categories.append(
+            {
+                "category": cat,
+                "type": "income",
+                "total": _to_float(total),
+                "count": income_cat_counts[cat],
+                "pct": round(pct, 1),
+            }
+        )
+
+    # Build daily series sorted chronologically
+    by_day = []
+    running_net = Decimal("0.00")
+    for date_str in sorted(daily_map.keys()):
+        inc = daily_map[date_str]["income"]
+        exp = daily_map[date_str]["expense"]
+        running_net += inc - exp
+        by_day.append(
+            {
+                "date": date_str,
+                "day": int(date_str.split("-")[2]),
+                "income": _to_float(inc),
+                "expense": _to_float(exp),
+                "net": _to_float(inc - exp),
+                "cumulative_net": _to_float(running_net),
+            }
+        )
+
+    active_days = max(len({i["tx_date"] for i in month_items if i["type"] == "expense"}), 1)
+    avg_daily_expense = _to_float(total_expense / Decimal(active_days)) if total_expense > 0 else 0.0
+
+    # Build 6-month trend
+    months_window = _previous_months(month, 6)
+    monthly_map: dict[str, dict[str, Decimal]] = {
+        m: {"income": Decimal("0.00"), "expense": Decimal("0.00")} for m in months_window
+    }
+    for item in trend_items:
+        m = item["month"]
+        if m in monthly_map:
+            amt = Decimal(str(item["amount"]))
+            if item["type"] == "income":
+                monthly_map[m]["income"] += amt
+            else:
+                monthly_map[m]["expense"] += amt
+
+    by_month = [
+        {
+            "month": m,
+            "income": _to_float(monthly_map[m]["income"]),
+            "expense": _to_float(monthly_map[m]["expense"]),
+            "net": _to_float(monthly_map[m]["income"] - monthly_map[m]["expense"]),
+        }
+        for m in months_window
+    ]
+
+    return {
+        "month": month,
+        "total_income": _to_float(total_income),
+        "total_expense": _to_float(total_expense),
+        "net_balance": _to_float(net_balance),
+        "savings_rate": round(savings_rate, 1),
+        "tx_count": len(month_items),
+        "avg_daily_expense": avg_daily_expense,
+        "expense_categories": expense_categories,
+        "income_categories": income_categories,
+        "by_day": by_day,
+        "by_month": by_month,
+    }
+
+
+class DynamoDBRepository:
+    """Production repository backed by Amazon DynamoDB."""
+
+    def __init__(self, table_name: str) -> None:
+        import boto3  # type: ignore[import-untyped]
+        from boto3.dynamodb.conditions import Key  # type: ignore[import-untyped]
+
+        self._key = Key
+        self._table = boto3.resource("dynamodb").Table(table_name)
+
+    def add_transaction(
+        self,
+        *,
+        ledger_id: str,
+        tx_type: str,
+        category: str,
+        description: str,
+        amount: Decimal | float | str,
+        raw_text: str = "",
+        source: str = "line",
+        user_id: str = "",
+        created_at: str | None = None,
+    ) -> dict[str, Any]:
+        ts = created_at or format_iso_bangkok()
+        tx_date = ts[:10]
+        month = ts[:7]
+        tx_id = uuid.uuid4().hex[:8]
+        pk = f"LEDGER#{ledger_id}"
+        sk = f"TX#{ts}#{tx_id}"
+
+        item = {
+            "pk": pk,
+            "sk": sk,
+            "tx_id": tx_id,
+            "type": tx_type,
+            "category": category,
+            "description": description,
+            "amount": Decimal(str(amount)).quantize(Decimal("0.01")),
+            "raw_text": raw_text,
+            "tx_date": tx_date,
+            "month": month,
+            "source": source,
+            "user_id": user_id,
+            "created_at": ts,
+        }
+        self._table.put_item(Item=item)
+        return _normalize_item(item)
+
+    def list_by_prefix(self, ledger_id: str, date_prefix: str) -> list[dict[str, Any]]:
+        pk = f"LEDGER#{ledger_id}"
+        sk_prefix = f"TX#{date_prefix}"
+        items: list[dict[str, Any]] = []
+        kwargs: dict[str, Any] = {
+            "KeyConditionExpression": self._key("pk").eq(pk) & self._key("sk").begins_with(sk_prefix),
+            "ScanIndexForward": False,
+        }
+        while True:
+            resp = self._table.query(**kwargs)
+            items.extend(_normalize_item(x) for x in resp.get("Items", []))
+            if "LastEvaluatedKey" not in resp:
+                break
+            kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+        return items
+
+    def list_range(self, ledger_id: str, start_month: str, end_month: str) -> list[dict[str, Any]]:
+        pk = f"LEDGER#{ledger_id}"
+        items: list[dict[str, Any]] = []
+        kwargs: dict[str, Any] = {
+            "KeyConditionExpression": self._key("pk").eq(pk)
+            & self._key("sk").between(f"TX#{start_month}", f"TX#{end_month}~"),
+            "ScanIndexForward": False,
+        }
+        while True:
+            resp = self._table.query(**kwargs)
+            items.extend(_normalize_item(x) for x in resp.get("Items", []))
+            if "LastEvaluatedKey" not in resp:
+                break
+            kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+        return items
+
+    def delete_transaction(self, ledger_id: str, sk: str) -> dict[str, Any] | None:
+        pk = f"LEDGER#{ledger_id}"
+        resp = self._table.delete_item(
+            Key={"pk": pk, "sk": sk},
+            ReturnValues="ALL_OLD",
+        )
+        old = resp.get("Attributes")
+        return _normalize_item(old) if old else None
+
+    def delete_latest(self, ledger_id: str) -> dict[str, Any] | None:
+        pk = f"LEDGER#{ledger_id}"
+        resp = self._table.query(
+            KeyConditionExpression=self._key("pk").eq(pk) & self._key("sk").begins_with("TX#"),
+            ScanIndexForward=False,
+            Limit=1,
+        )
+        items = resp.get("Items", [])
+        if not items:
+            return None
+        return self.delete_transaction(ledger_id, items[0]["sk"])
+
+
+class SQLiteRepository:
+    """Local SQLite repository with identical interface to DynamoDBRepository."""
+
+    def __init__(self, db_path: str = ":memory:") -> None:
+        self._db_path = db_path
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS transactions (
+                pk TEXT NOT NULL,
+                sk TEXT NOT NULL,
+                tx_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                category TEXT NOT NULL,
+                description TEXT NOT NULL,
+                amount REAL NOT NULL,
+                raw_text TEXT NOT NULL DEFAULT '',
+                tx_date TEXT NOT NULL,
+                month TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'line',
+                user_id TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (pk, sk)
+            )
+            """
+        )
+        self._conn.commit()
+
+    def add_transaction(
+        self,
+        *,
+        ledger_id: str,
+        tx_type: str,
+        category: str,
+        description: str,
+        amount: Decimal | float | str,
+        raw_text: str = "",
+        source: str = "line",
+        user_id: str = "",
+        created_at: str | None = None,
+    ) -> dict[str, Any]:
+        ts = created_at or format_iso_bangkok()
+        tx_date = ts[:10]
+        month = ts[:7]
+        tx_id = uuid.uuid4().hex[:8]
+        pk = f"LEDGER#{ledger_id}"
+        sk = f"TX#{ts}#{tx_id}"
+        amt = _to_float(amount)
+
+        self._conn.execute(
+            """
+            INSERT INTO transactions
+            (pk, sk, tx_id, type, category, description, amount, raw_text, tx_date, month, source, user_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (pk, sk, tx_id, tx_type, category, description, amt, raw_text, tx_date, month, source, user_id, ts),
+        )
+        self._conn.commit()
+        return _normalize_item(
+            {
+                "pk": pk,
+                "sk": sk,
+                "tx_id": tx_id,
+                "type": tx_type,
+                "category": category,
+                "description": description,
+                "amount": amt,
+                "raw_text": raw_text,
+                "tx_date": tx_date,
+                "month": month,
+                "source": source,
+                "user_id": user_id,
+                "created_at": ts,
+            }
+        )
+
+    def list_by_prefix(self, ledger_id: str, date_prefix: str) -> list[dict[str, Any]]:
+        pk = f"LEDGER#{ledger_id}"
+        rows = self._conn.execute(
+            """
+            SELECT * FROM transactions
+            WHERE pk = ? AND sk LIKE ?
+            ORDER BY sk DESC
+            """,
+            (pk, f"TX#{date_prefix}%"),
+        ).fetchall()
+        return [_normalize_item(dict(r)) for r in rows]
+
+    def list_range(self, ledger_id: str, start_month: str, end_month: str) -> list[dict[str, Any]]:
+        pk = f"LEDGER#{ledger_id}"
+        rows = self._conn.execute(
+            """
+            SELECT * FROM transactions
+            WHERE pk = ? AND sk >= ? AND sk <= ?
+            ORDER BY sk DESC
+            """,
+            (pk, f"TX#{start_month}", f"TX#{end_month}~"),
+        ).fetchall()
+        return [_normalize_item(dict(r)) for r in rows]
+
+    def delete_transaction(self, ledger_id: str, sk: str) -> dict[str, Any] | None:
+        pk = f"LEDGER#{ledger_id}"
+        row = self._conn.execute(
+            "SELECT * FROM transactions WHERE pk = ? AND sk = ?",
+            (pk, sk),
+        ).fetchone()
+        if not row:
+            return None
+        self._conn.execute("DELETE FROM transactions WHERE pk = ? AND sk = ?", (pk, sk))
+        self._conn.commit()
+        return _normalize_item(dict(row))
+
+    def delete_latest(self, ledger_id: str) -> dict[str, Any] | None:
+        pk = f"LEDGER#{ledger_id}"
+        row = self._conn.execute(
+            "SELECT * FROM transactions WHERE pk = ? ORDER BY sk DESC LIMIT 1",
+            (pk,),
+        ).fetchone()
+        if not row:
+            return None
+        return self.delete_transaction(ledger_id, row["sk"])
+
+
+_REPO_SINGLETON: DynamoDBRepository | SQLiteRepository | None = None
+
+
+def get_repository() -> DynamoDBRepository | SQLiteRepository:
+    global _REPO_SINGLETON
+    if _REPO_SINGLETON is not None:
+        return _REPO_SINGLETON
+
+    if os.environ.get("USE_SQLITE") == "1":
+        db_path = os.environ.get("SQLITE_DB_PATH", "/tmp/line_expenses.db")
+        _REPO_SINGLETON = SQLiteRepository(db_path)
+    else:
+        table_name = os.environ.get("TABLE_NAME", "LineExpenseTransactions")
+        _REPO_SINGLETON = DynamoDBRepository(table_name)
+    return _REPO_SINGLETON
+
+
+def set_repository(repo: DynamoDBRepository | SQLiteRepository | None) -> None:
+    """Allow tests or local server to inject a repository instance."""
+    global _REPO_SINGLETON
+    _REPO_SINGLETON = repo
