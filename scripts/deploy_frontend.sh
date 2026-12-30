@@ -2,7 +2,7 @@
 set -euo pipefail
 
 STACK_NAME="${1:-line-expense-tracker}"
-REGION="${AWS_REGION:-ap-southeast-1}"
+REGION="${2:-ap-southeast-1}"
 
 BUCKET=$(aws cloudformation describe-stacks \
   --stack-name "$STACK_NAME" \
