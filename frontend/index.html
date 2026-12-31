@@ -126,6 +126,18 @@
       </article>
     </section>
 
+    <!-- Spending by Bank Breakdown -->
+    <section class="card bank-card" aria-label="สรุปรายจ่ายแยกตามธนาคาร">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">ยอดรายจ่ายแยกตามธนาคาร</h2>
+          <p class="card-subtitle">ข้อมูลจากสลิปธนาคารและข้อความที่ระบุธนาคาร · คลิกชื่อธนาคารเพื่อกรองตาราง</p>
+        </div>
+        <button id="clearBankFilterBtn" class="btn btn-secondary hidden" type="button">แสดงทุกธนาคาร</button>
+      </div>
+      <div id="bankBreakdownGrid" class="bank-grid"></div>
+    </section>
+
     <!-- Transactions Table -->
     <section class="card table-card" aria-label="ตารางบันทึกรายการ">
       <div class="table-toolbar">
@@ -141,6 +153,10 @@
             <button class="seg-btn" type="button" data-filter-type="expense">รายจ่าย</button>
           </div>
 
+          <select id="bankFilter" class="select-input" aria-label="กรองธนาคาร">
+            <option value="">ทุกธนาคาร</option>
+          </select>
+
           <select id="categoryFilter" class="select-input" aria-label="กรองหมวดหมู่">
             <option value="">ทุกหมวดหมู่</option>
           </select>
@@ -149,7 +165,7 @@
             id="searchInput"
             type="search"
             class="text-input search-input"
-            placeholder="ค้นหา เช่น กาแฟ, เตี๋ยว, เงินเดือน..."
+            placeholder="ค้นหา เช่น กาแฟ, กสิกร, SCB..."
             aria-label="ค้นหารายการ"
           />
         </div>
@@ -161,6 +177,7 @@
             <tr>
               <th>วันที่ / เวลา</th>
               <th>รายการ</th>
+              <th>ธนาคาร</th>
               <th>หมวดหมู่</th>
               <th>ประเภท</th>
               <th class="col-amount">จำนวนเงิน (฿)</th>
@@ -206,10 +223,27 @@
             <select id="addCategory" class="select-input"></select>
           </label>
           <label class="field">
-            <span>จำนวนเงิน (บาท)</span>
-            <input id="addAmount" type="number" step="0.01" min="0.01" class="text-input" placeholder="0.00" required />
+            <span>ธนาคาร / ช่องทาง</span>
+            <select id="addBank" class="select-input">
+              <option value="">ไม่ระบุ</option>
+              <option value="กสิกรไทย (KBANK)">กสิกรไทย (KBANK)</option>
+              <option value="ไทยพาณิชย์ (SCB)">ไทยพาณิชย์ (SCB)</option>
+              <option value="กรุงไทย (KTB)">กรุงไทย (KTB)</option>
+              <option value="กรุงเทพ (BBL)">กรุงเทพ (BBL)</option>
+              <option value="กรุงศรี (BAY)">กรุงศรี (BAY)</option>
+              <option value="ทีทีบี (ttb)">ทีทีบี (ttb)</option>
+              <option value="ออมสิน (GSB)">ออมสิน (GSB)</option>
+              <option value="ยูโอบี (UOB)">ยูโอบี (UOB)</option>
+              <option value="TrueMoney">TrueMoney</option>
+              <option value="เงินสด">เงินสด</option>
+            </select>
           </label>
         </div>
+
+        <label class="field">
+          <span>จำนวนเงิน (บาท)</span>
+          <input id="addAmount" type="number" step="0.01" min="0.01" class="text-input" placeholder="0.00" required />
+        </label>
 
         <div class="modal-actions">
           <button id="cancelAddBtn" type="button" class="btn btn-secondary">ยกเลิก</button>

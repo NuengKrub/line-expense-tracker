@@ -335,5 +335,120 @@ class TestSsmConfig(unittest.TestCase):
         self.assertEqual(self.config.get_setting("DASHBOARD_PIN"), "2569")
 
 
+class TestSlipAndBankBreakdown(unittest.TestCase):
+    def setUp(self) -> None:
+        self.repo = db.SQLiteRepository(":memory:")
+        db.set_repository(self.repo)
+        os.environ["DASHBOARD_URL"] = "https://expense.nuengkrub.com"
+        os.environ.pop("DASHBOARD_PIN", None)
+
+    def tearDown(self) -> None:
+        db.set_repository(None)
+
+    def test_text_parser_bank_tags_and_command(self) -> None:
+        r1 = parser.parse_message("ค่ากาแฟ 75 kbank", require_prefix=False)
+        self.assertIsInstance(r1, parser.ParsedTransaction)
+        assert isinstance(r1, parser.ParsedTransaction)
+        self.assertEqual(r1.description, "ค่ากาแฟ")
+        self.assertEqual(r1.amount, Decimal("75.00"))
+        self.assertEqual(r1.bank, "กสิกรไทย (KBANK)")
+
+        r2 = parser.parse_message("#ค่าทางด่วน 50 scb", require_prefix=True)
+        self.assertIsInstance(r2, parser.ParsedTransaction)
+        assert isinstance(r2, parser.ParsedTransaction)
+        self.assertEqual(r2.bank, "ไทยพาณิชย์ (SCB)")
+
+        cmd = parser.parse_message("สรุปธนาคาร", require_prefix=False)
+        self.assertIsInstance(cmd, parser.ParsedCommand)
+        assert isinstance(cmd, parser.ParsedCommand)
+        self.assertEqual(cmd.command, "summary_banks")
+
+    def test_slip_reader_be_year_and_dedup_and_bank_summary(self) -> None:
+        import slip_reader  # noqa: PLC0415
+
+        # Non-slip image rejected
+        not_slip = slip_reader.parse_slip_payload({"is_slip": False})
+        self.assertFalse(not_slip.is_slip)
+
+        # Thai slip with Buddhist Era year 2569 -> converted to 2026
+        slip1 = slip_reader.parse_slip_payload(
+            {
+                "is_slip": True,
+                "type": "expense",
+                "bank": "K PLUS",
+                "amount": 185.5,
+                "recipient": "ร้านกาแฟอเมซอน",
+                "memo": "กาแฟเช้า",
+                "tx_date": "2569-12-30",
+                "tx_time": "08:45",
+                "ref_id": "0143651234567890",
+                "category": "เครื่องดื่มและขนม",
+            }
+        )
+        self.assertTrue(slip1.is_slip)
+        self.assertEqual(slip1.bank, "กสิกรไทย (KBANK)")
+        self.assertEqual(slip1.tx_datetime, "2026-12-30T08:45:00+07:00")
+        self.assertEqual(slip1.category, "เครื่องดื่มและขนม")
+
+        # First save succeeds
+        o1 = webhook_handler.process_slip_result(
+            slip=slip1, ledger_id="U_NUENG", user_id="U_NUENG", user_name="NuEngKruB"
+        )
+        self.assertEqual(o1["action"], "recorded_slip")
+        self.assertIn("กสิกรไทย (KBANK)", o1["reply"])
+
+        # Sending the exact same slip again is blocked by Ref ID duplicate check!
+        o_dup = webhook_handler.process_slip_result(
+            slip=slip1, ledger_id="U_NUENG", user_id="U_NUENG", user_name="NuEngKruB"
+        )
+        self.assertEqual(o_dup["action"], "duplicate_slip")
+        self.assertIn("ถูกบันทึกไปแล้ว", o_dup["reply"])
+
+        # Add a second slip from SCB
+        slip2 = slip_reader.parse_slip_payload(
+            {
+                "is_slip": True,
+                "type": "expense",
+                "bank": "SCB",
+                "amount": 320,
+                "recipient": "ปตท. พระราม 9",
+                "memo": "เติมน้ำมัน",
+                "tx_date": "2026-12-30",
+                "tx_time": "17:10",
+                "ref_id": "20261230SCB999",
+                "category": "เดินทาง",
+            }
+        )
+        o2 = webhook_handler.process_slip_result(
+            slip=slip2, ledger_id="U_NUENG", user_id="U_NUENG", user_name="NuEngKruB"
+        )
+        self.assertEqual(o2["action"], "recorded_slip")
+
+        # Check summary_banks command and /api/summary expense_by_bank
+        bank_cmd = webhook_handler.process_text_message(
+            text="สรุปธนาคาร 2026-12", ledger_id="U_NUENG", require_prefix=False
+        )
+        self.assertIn("ไทยพาณิชย์ (SCB)", bank_cmd["reply"])
+        self.assertIn("กสิกรไทย (KBANK)", bank_cmd["reply"])
+
+        summary_resp = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "GET", "path": "/api/summary"}},
+                "queryStringParameters": {"ledger": "U_NUENG", "month": "2026-12"},
+            },
+            None,
+        )
+        summary = json.loads(summary_resp["body"])
+        by_bank = {b["bank"]: b["total"] for b in summary["expense_by_bank"]}
+        self.assertEqual(by_bank["ไทยพาณิชย์ (SCB)"], 320.0)
+        self.assertEqual(by_bank["กสิกรไทย (KBANK)"], 185.5)
+
+        # Undo deletes latest slip AND frees its Ref ID so it can be re-sent if needed
+        webhook_handler.process_text_message(
+            text="ลบล่าสุด", ledger_id="U_NUENG", require_prefix=False
+        )
+        self.assertIsNone(self.repo.find_by_ref_id("U_NUENG", "20261230SCB999"))
+
+
 if __name__ == "__main__":
     unittest.main()

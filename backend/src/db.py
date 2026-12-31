@@ -2,6 +2,8 @@
 
 Features:
   - Per-user ledger isolation (PK = LEDGER#<userId>) so group chat users never mix data
+  - Bank tracking (bank field + expense_by_bank / income_by_bank summary aggregations)
+  - O(1) duplicate slip prevention via REF#<ref_id> markers (cleaned up on delete/undo)
   - Lightweight ledger registry (PK = META#LEDGERS) for listing active users without table scans
   - Asia/Bangkok (UTC+7) timestamps so daily/monthly summaries align with Thailand time
 """
@@ -18,6 +20,7 @@ from typing import Any
 
 BANGKOK_TZ = timezone(timedelta(hours=7))
 LEDGER_META_PK = "META#LEDGERS"
+UNSPECIFIED_BANK_LABEL = "ไม่ระบุธนาคาร"
 
 
 def now_bangkok() -> datetime:
@@ -40,6 +43,8 @@ def _normalize_item(item: dict[str, Any]) -> dict[str, Any]:
         "tx_id": item["tx_id"],
         "type": item["type"],
         "category": item["category"],
+        "bank": item.get("bank", ""),
+        "ref_id": item.get("ref_id", ""),
         "description": item["description"],
         "amount": _to_float(item["amount"]),
         "raw_text": item.get("raw_text", ""),
@@ -71,7 +76,7 @@ def compute_summary(
     trend_items: list[dict[str, Any]],
     month: str,
 ) -> dict[str, Any]:
-    """Compute KPIs, daily chart series, category breakdown, and 6-month trend."""
+    """Compute KPIs, daily/monthly series, category breakdown, and per-bank breakdown."""
     total_income = Decimal("0.00")
     total_expense = Decimal("0.00")
 
@@ -80,6 +85,11 @@ def compute_summary(
     income_cat_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
     income_cat_counts: dict[str, int] = defaultdict(int)
 
+    expense_bank_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    expense_bank_counts: dict[str, int] = defaultdict(int)
+    income_bank_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    income_bank_counts: dict[str, int] = defaultdict(int)
+
     daily_map: dict[str, dict[str, Decimal]] = defaultdict(
         lambda: {"income": Decimal("0.00"), "expense": Decimal("0.00")}
     )
@@ -87,15 +97,20 @@ def compute_summary(
     for item in month_items:
         amt = Decimal(str(item["amount"]))
         day_key = item["tx_date"]
+        bank_label = (item.get("bank") or "").strip() or UNSPECIFIED_BANK_LABEL
         if item["type"] == "income":
             total_income += amt
             income_cat_totals[item["category"]] += amt
             income_cat_counts[item["category"]] += 1
+            income_bank_totals[bank_label] += amt
+            income_bank_counts[bank_label] += 1
             daily_map[day_key]["income"] += amt
         else:
             total_expense += amt
             expense_cat_totals[item["category"]] += amt
             expense_cat_counts[item["category"]] += 1
+            expense_bank_totals[bank_label] += amt
+            expense_bank_counts[bank_label] += 1
             daily_map[day_key]["expense"] += amt
 
     net_balance = total_income - total_expense
@@ -127,6 +142,30 @@ def compute_summary(
                 "type": "income",
                 "total": _to_float(total),
                 "count": income_cat_counts[cat],
+                "pct": round(pct, 1),
+            }
+        )
+
+    expense_by_bank = []
+    for bank_name, total in sorted(expense_bank_totals.items(), key=lambda kv: kv[1], reverse=True):
+        pct = float((total / total_expense) * Decimal("100")) if total_expense > 0 else 0.0
+        expense_by_bank.append(
+            {
+                "bank": bank_name,
+                "total": _to_float(total),
+                "count": expense_bank_counts[bank_name],
+                "pct": round(pct, 1),
+            }
+        )
+
+    income_by_bank = []
+    for bank_name, total in sorted(income_bank_totals.items(), key=lambda kv: kv[1], reverse=True):
+        pct = float((total / total_income) * Decimal("100")) if total_income > 0 else 0.0
+        income_by_bank.append(
+            {
+                "bank": bank_name,
+                "total": _to_float(total),
+                "count": income_bank_counts[bank_name],
                 "pct": round(pct, 1),
             }
         )
@@ -184,6 +223,8 @@ def compute_summary(
         "avg_daily_expense": avg_daily_expense,
         "expense_categories": expense_categories,
         "income_categories": income_categories,
+        "expense_by_bank": expense_by_bank,
+        "income_by_bank": income_by_bank,
         "by_day": by_day,
         "by_month": by_month,
     }
@@ -229,6 +270,25 @@ class DynamoDBRepository:
         ledgers.sort(key=lambda x: x["updated_at"], reverse=True)
         return ledgers
 
+    def find_by_ref_id(self, ledger_id: str, ref_id: str) -> dict[str, Any] | None:
+        cleaned = (ref_id or "").strip()
+        if not cleaned:
+            return None
+        resp = self._table.get_item(
+            Key={"pk": f"LEDGER#{ledger_id}", "sk": f"REF#{cleaned}"}
+        )
+        item = resp.get("Item")
+        if not item:
+            return None
+        return {
+            "ref_id": cleaned,
+            "tx_sk": str(item.get("tx_sk", "")),
+            "description": str(item.get("description", "")),
+            "bank": str(item.get("bank", "")),
+            "amount": _to_float(item.get("amount", 0)),
+            "tx_date": str(item.get("tx_date", "")),
+        }
+
     def add_transaction(
         self,
         *,
@@ -237,6 +297,8 @@ class DynamoDBRepository:
         category: str,
         description: str,
         amount: Decimal | float | str,
+        bank: str = "",
+        ref_id: str = "",
         raw_text: str = "",
         source: str = "line",
         user_id: str = "",
@@ -250,6 +312,8 @@ class DynamoDBRepository:
         tx_id = uuid.uuid4().hex[:8]
         pk = f"LEDGER#{ledger_id}"
         sk = f"TX#{ts}#{tx_id}"
+        amt_dec = Decimal(str(amount)).quantize(Decimal("0.01"))
+        clean_ref = (ref_id or "").strip()
 
         item = {
             "pk": pk,
@@ -257,8 +321,10 @@ class DynamoDBRepository:
             "tx_id": tx_id,
             "type": tx_type,
             "category": category,
+            "bank": (bank or "").strip(),
+            "ref_id": clean_ref,
             "description": description,
-            "amount": Decimal(str(amount)).quantize(Decimal("0.01")),
+            "amount": amt_dec,
             "raw_text": raw_text,
             "tx_date": tx_date,
             "month": month,
@@ -269,6 +335,18 @@ class DynamoDBRepository:
             "created_at": ts,
         }
         self._table.put_item(Item=item)
+        if clean_ref:
+            self._table.put_item(
+                Item={
+                    "pk": pk,
+                    "sk": f"REF#{clean_ref}",
+                    "tx_sk": sk,
+                    "description": description,
+                    "bank": item["bank"],
+                    "amount": amt_dec,
+                    "tx_date": tx_date,
+                }
+            )
         self.upsert_ledger(ledger_id, user_name, ts)
         return _normalize_item(item)
 
@@ -311,7 +389,12 @@ class DynamoDBRepository:
             ReturnValues="ALL_OLD",
         )
         old = resp.get("Attributes")
-        return _normalize_item(old) if old else None
+        if not old:
+            return None
+        old_ref = str(old.get("ref_id") or "").strip()
+        if old_ref:
+            self._table.delete_item(Key={"pk": pk, "sk": f"REF#{old_ref}"})
+        return _normalize_item(old)
 
     def delete_latest(self, ledger_id: str) -> dict[str, Any] | None:
         pk = f"LEDGER#{ledger_id}"
@@ -341,6 +424,8 @@ class SQLiteRepository:
                 tx_id TEXT NOT NULL,
                 type TEXT NOT NULL,
                 category TEXT NOT NULL,
+                bank TEXT NOT NULL DEFAULT '',
+                ref_id TEXT NOT NULL DEFAULT '',
                 description TEXT NOT NULL,
                 amount REAL NOT NULL,
                 raw_text TEXT NOT NULL DEFAULT '',
@@ -361,6 +446,20 @@ class SQLiteRepository:
                 ledger_id TEXT PRIMARY KEY,
                 display_name TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS slip_refs (
+                pk TEXT NOT NULL,
+                ref_id TEXT NOT NULL,
+                tx_sk TEXT NOT NULL,
+                description TEXT NOT NULL,
+                bank TEXT NOT NULL DEFAULT '',
+                amount REAL NOT NULL,
+                tx_date TEXT NOT NULL,
+                PRIMARY KEY (pk, ref_id)
             )
             """
         )
@@ -387,6 +486,25 @@ class SQLiteRepository:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def find_by_ref_id(self, ledger_id: str, ref_id: str) -> dict[str, Any] | None:
+        cleaned = (ref_id or "").strip()
+        if not cleaned:
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM slip_refs WHERE pk = ? AND ref_id = ?",
+            (f"LEDGER#{ledger_id}", cleaned),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "ref_id": cleaned,
+            "tx_sk": row["tx_sk"],
+            "description": row["description"],
+            "bank": row["bank"],
+            "amount": _to_float(row["amount"]),
+            "tx_date": row["tx_date"],
+        }
+
     def add_transaction(
         self,
         *,
@@ -395,6 +513,8 @@ class SQLiteRepository:
         category: str,
         description: str,
         amount: Decimal | float | str,
+        bank: str = "",
+        ref_id: str = "",
         raw_text: str = "",
         source: str = "line",
         user_id: str = "",
@@ -409,15 +529,25 @@ class SQLiteRepository:
         pk = f"LEDGER#{ledger_id}"
         sk = f"TX#{ts}#{tx_id}"
         amt = _to_float(amount)
+        clean_bank = (bank or "").strip()
+        clean_ref = (ref_id or "").strip()
 
         self._conn.execute(
             """
             INSERT INTO transactions
-            (pk, sk, tx_id, type, category, description, amount, raw_text, tx_date, month, source, user_id, user_name, chat_type, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (pk, sk, tx_id, type, category, bank, ref_id, description, amount, raw_text, tx_date, month, source, user_id, user_name, chat_type, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (pk, sk, tx_id, tx_type, category, description, amt, raw_text, tx_date, month, source, user_id, user_name, chat_type, ts),
+            (pk, sk, tx_id, tx_type, category, clean_bank, clean_ref, description, amt, raw_text, tx_date, month, source, user_id, user_name, chat_type, ts),
         )
+        if clean_ref:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO slip_refs (pk, ref_id, tx_sk, description, bank, amount, tx_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (pk, clean_ref, sk, description, clean_bank, amt, tx_date),
+            )
         self._conn.commit()
         self.upsert_ledger(ledger_id, user_name, ts)
         return _normalize_item(
@@ -427,6 +557,8 @@ class SQLiteRepository:
                 "tx_id": tx_id,
                 "type": tx_type,
                 "category": category,
+                "bank": clean_bank,
+                "ref_id": clean_ref,
                 "description": description,
                 "amount": amt,
                 "raw_text": raw_text,
@@ -472,9 +604,15 @@ class SQLiteRepository:
         ).fetchone()
         if not row:
             return None
+        old = dict(row)
         self._conn.execute("DELETE FROM transactions WHERE pk = ? AND sk = ?", (pk, sk))
+        if old.get("ref_id"):
+            self._conn.execute(
+                "DELETE FROM slip_refs WHERE pk = ? AND ref_id = ?",
+                (pk, old["ref_id"]),
+            )
         self._conn.commit()
-        return _normalize_item(dict(row))
+        return _normalize_item(old)
 
     def delete_latest(self, ledger_id: str) -> dict[str, Any] | None:
         pk = f"LEDGER#{ledger_id}"

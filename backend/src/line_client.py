@@ -4,6 +4,7 @@ Supports:
   - HMAC-SHA256 webhook signature verification
   - Reply API with optional Quick Reply menu buttons
   - User display name lookup (1-on-1 chat, group chat, or room chat)
+  - Binary image download via LINE Content API (for bank slip images)
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from typing import Any
 
 LINE_REPLY_ENDPOINT = "https://api.line.me/v2/bot/message/reply"
 LINE_API_BASE = "https://api.line.me/v2/bot"
+LINE_DATA_API_BASE = "https://api-data.line.me/v2/bot"
+MAX_IMAGE_BYTES = 8 * 1024 * 1024  # 8 MB safety cap
 
 
 def verify_signature(body: bytes, signature: str, channel_secret: str) -> bool:
@@ -55,6 +58,14 @@ def build_quick_reply_items(
                 "type": "message",
                 "label": "สรุปเดือนนี้",
                 "text": f"{prefix}สรุป",
+            },
+        },
+        {
+            "type": "action",
+            "action": {
+                "type": "message",
+                "label": "สรุปธนาคาร",
+                "text": f"{prefix}สรุปธนาคาร",
             },
         },
     ]
@@ -147,6 +158,29 @@ def reply_text(
         raise RuntimeError(f"LINE reply failed ({exc.code}): {err_body}") from exc
 
 
+def get_message_content(message_id: str, channel_access_token: str) -> tuple[bytes, str]:
+    """Download binary content (e.g. bank slip image) for a LINE message ID."""
+    if not message_id or not channel_access_token:
+        raise ValueError("Missing message_id or channel_access_token")
+
+    url = f"{LINE_DATA_API_BASE}/message/{message_id}/content"
+    request = urllib.request.Request(
+        url,
+        method="GET",
+        headers={"Authorization": f"Bearer {channel_access_token}"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as resp:
+            mime_type = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip()
+            data = resp.read(MAX_IMAGE_BYTES + 1)
+            if len(data) > MAX_IMAGE_BYTES:
+                raise ValueError("Image exceeds 8 MB limit")
+            return data, mime_type
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"LINE content download failed ({exc.code}): {err_body[:200]}") from exc
+
+
 def get_user_display_name(
     *,
     user_id: str,
@@ -154,11 +188,7 @@ def get_user_display_name(
     group_id: str = "",
     room_id: str = "",
 ) -> str:
-    """Fetch a LINE user's display name for personal, group, or room chats.
-
-    Falls back gracefully to empty string if the user hasn't added the bot as friend
-    or if the API call times out.
-    """
+    """Fetch a LINE user's display name for personal, group, or room chats."""
     if not user_id or not channel_access_token:
         return ""
 

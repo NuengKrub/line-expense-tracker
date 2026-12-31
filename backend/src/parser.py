@@ -1,17 +1,13 @@
-"""Thai income/expense message parser for LINE Bot.
+"""Thai income/expense message parser for LINE Bot (with optional bank tagging).
 
-Parses prefixed messages such as:
-  - "#เงินเดือน 45000"       -> income, เงินเดือนและรายได้, 45000
-  - "#เงินเก็บ 5,000"        -> income, เงินออมและเงินฝาก, 5000
-  - "#ค่าเตี๋ยว 60"           -> expense, อาหาร, 60
-  - "#ข้าวเช้า 55 บาท"        -> expense, อาหาร, 55
-  - "#กาแฟ 75.50"            -> expense, เครื่องดื่มและขนม, 75.50
-  - "#เค็ก 120"              -> expense, เครื่องดื่มและขนม, 120
-  - "#ค่าทางด่วน 50"         -> expense, เดินทาง, 50
-  - "#ให้เงินลูก 200"         -> expense, ครอบครัว, 200
-  - "+ขายของ 850"            -> explicit income override
-  - "-ซื้อของใช้ 320"         -> explicit expense override
-  - "#สรุป" / "#สรุปวันนี้" / "#ลบ" / "#เว็บ" / "#วิธีใช้" -> commands
+Parses messages such as:
+  - "ค่าขนม 50"                 -> expense, เครื่องดื่มและขนม, 50
+  - "ค่ากาแฟ 75 kbank"          -> expense, เครื่องดื่มและขนม, 75, bank="กสิกรไทย (KBANK)"
+  - "#ค่าทางด่วน 50 scb"        -> expense, เดินทาง, 50, bank="ไทยพาณิชย์ (SCB)"
+  - "เงินเดือน 45000"            -> income, เงินเดือนและรายได้, 45000
+  - "+ขายของ 850"               -> explicit income override
+  - "-ซื้อของใช้ 320"            -> explicit expense override
+  - "สรุป" / "สรุปวันนี้" / "สรุปธนาคาร" / "ลบล่าสุด" / "เปิดกราฟ" -> commands
 """
 
 from __future__ import annotations
@@ -26,7 +22,7 @@ TxType = Literal["income", "expense"]
 
 DEFAULT_PREFIXES = ("#", ".", "/", "+", "-")
 
-# Commands recognized after a valid prefix
+# Commands recognized (with prefix in group chats, optional prefix in 1-on-1 chat)
 COMMAND_MAP: dict[str, str] = {
     "สรุป": "summary_month",
     "สรุปเดือนนี้": "summary_month",
@@ -36,6 +32,11 @@ COMMAND_MAP: dict[str, str] = {
     "สรุปวันนี้": "summary_today",
     "วันนี้": "summary_today",
     "today": "summary_today",
+    "สรุปธนาคาร": "summary_banks",
+    "ธนาคาร": "summary_banks",
+    "ยอดธนาคาร": "summary_banks",
+    "bank": "summary_banks",
+    "banks": "summary_banks",
     "ลบ": "undo",
     "ลบล่าสุด": "undo",
     "ยกเลิก": "undo",
@@ -51,6 +52,65 @@ COMMAND_MAP: dict[str, str] = {
     "ช่วยเหลือ": "help",
     "help": "help",
 }
+
+# Canonical Thai bank names mapped from common aliases / codes / app names
+BANK_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("กสิกรไทย (KBANK)", ("kbank", "k-bank", "kplus", "k plus", "k+", "กสิกรไทย", "กสิกร", "kasikorn", "make by kbank", "004")),
+    ("ไทยพาณิชย์ (SCB)", ("scb", "scbeasy", "scb easy", "ไทยพาณิชย์", "siam commercial", "014")),
+    ("กรุงไทย (KTB)", ("ktb", "krungthai", "krungthai next", "กรุงไทย", "เป๋าตัง", "paotang", "006")),
+    ("กรุงเทพ (BBL)", ("bbl", "bangkok bank", "bualuang", "บัวหลวง", "กรุงเทพ", "002")),
+    ("กรุงศรี (BAY)", ("bay", "krungsri", "kma", "กรุงศรีอยุธยา", "กรุงศรี", "025")),
+    ("ทีทีบี (ttb)", ("ttb", "tmb", "ttb touch", "ทหารไทย", "ธนชาต", "ทีทีบี", "011")),
+    ("ออมสิน (GSB)", ("gsb", "mymo", "ออมสิน", "government savings", "030")),
+    ("ยูโอบี (UOB)", ("uob", "ยูโอบี", "tmrw", "024")),
+    ("ธ.ก.ส. (BAAC)", ("baac", "ธกส", "ธ.ก.ส.", "เพื่อการเกษตร", "034")),
+    ("เกียรตินาคิน (KKP)", ("kkp", "kiatnakin", "เกียรตินาคิน", "069")),
+    ("ซีไอเอ็มบี (CIMB)", ("cimb", "ซีไอเอ็มบี", "022")),
+    ("แลนด์ แอนด์ เฮ้าส์ (LH)", ("lhbank", "lh bank", "แลนด์ แอนด์ เฮ้าส์", "073")),
+    ("TrueMoney", ("truemoney", "true money", "ทรูมันนี่", "วอลเล็ต", "wallet", "tmn")),
+    ("พร้อมเพย์ (PromptPay)", ("promptpay", "พร้อมเพย์")),
+    ("เงินสด", ("cash", "เงินสด")),
+)
+
+# Short suffix tokens users can type after an amount, e.g. "ค่ากาแฟ 75 kbank"
+TRAILING_BANK_TOKENS: tuple[str, ...] = (
+    "kbank",
+    "kplus",
+    "k+",
+    "กสิกรไทย",
+    "กสิกร",
+    "scb",
+    "ไทยพาณิชย์",
+    "ktb",
+    "กรุงไทย",
+    "เป๋าตัง",
+    "bbl",
+    "กรุงเทพ",
+    "บัวหลวง",
+    "bay",
+    "krungsri",
+    "kma",
+    "กรุงศรี",
+    "ttb",
+    "tmb",
+    "ทีทีบี",
+    "gsb",
+    "mymo",
+    "ออมสิน",
+    "uob",
+    "ยูโอบี",
+    "baac",
+    "ธกส",
+    "ธ.ก.ส.",
+    "kkp",
+    "cimb",
+    "truemoney",
+    "ทรูมันนี่",
+    "wallet",
+    "วอลเล็ต",
+    "cash",
+    "เงินสด",
+)
 
 # Income keywords (matched anywhere in description unless overridden by "-")
 INCOME_KEYWORDS: tuple[str, ...] = (
@@ -106,7 +166,6 @@ EXPENSE_KEYWORDS: tuple[str, ...] = (
     "บิล",
 )
 
-# Ordered category rules: (category_name, keywords)
 INCOME_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("เงินออมและเงินฝาก", ("เงินฝาก", "เงินเก็บ", "เงินออม", "ดอกเบี้ย", "ปันผล")),
     ("เงินเดือนและรายได้", ("เงินเดือน", "โบนัส", "ค่าคอม", "รายได้", "ขายของ")),
@@ -136,12 +195,23 @@ EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "มื้อเช้า",
             "มื้อเที่ยง",
             "มื้อเย็น",
+            "mk",
+            "kfc",
+            "mcdonald",
+            "sizzler",
+            "pizza",
         ),
     ),
     (
         "เครื่องดื่มและขนม",
         (
             "กาแฟ",
+            "amazon",
+            "อเมซอน",
+            "starbucks",
+            "สตาร์บัค",
+            "อินทนิล",
+            "พันธุ์ไทย",
             "เค็ก",
             "เค้ก",
             "ขนม",
@@ -162,7 +232,14 @@ EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "จอดรถ",
             "ทางด่วน",
+            "easy pass",
+            "m-flow",
             "น้ำมัน",
+            "ปตท",
+            "ptt",
+            "บางจาก",
+            "shell",
+            "caltex",
             "แก๊ส",
             "รถไฟฟ้า",
             "bts",
@@ -195,8 +272,16 @@ EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         "บิลและที่อยู่อาศัย",
         (
             "ค่าไฟ",
+            "การไฟฟ้า",
+            "mea",
+            "pea",
             "ค่าน้ำ",
+            "การประปา",
             "ค่าเน็ต",
+            "ais",
+            "true",
+            "dtac",
+            "3bb",
             "ค่าโทรศัพท์",
             "ค่ามือถือ",
             "ค่าบ้าน",
@@ -215,6 +300,8 @@ EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "คลินิก",
             "ทำฟัน",
             "วิตามิน",
+            "boots",
+            "watsons",
         ),
     ),
     (
@@ -222,22 +309,33 @@ EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "shopee",
             "lazada",
+            "tiktok",
             "เสื้อ",
             "กางเกง",
             "รองเท้า",
             "ของใช้",
             "เซเว่น",
             "7-11",
+            "cp all",
+            "ซีพี ออลล์",
             "บิ๊กซี",
+            "big c",
             "โลตัส",
+            "lotus",
             "แม็คโคร",
+            "makro",
+            "tops",
+            "central",
         ),
     ),
     ("รายจ่ายทั่วไป", ()),
 )
 
-# Matches trailing number with optional commas, decimals, and Thai currency suffix.
-# Requires either whitespace or a non-digit character before the amount so phone numbers do not split.
+VALID_CATEGORIES: set[str] = {
+    *(cat for cat, _ in INCOME_CATEGORY_RULES),
+    *(cat for cat, _ in EXPENSE_CATEGORY_RULES),
+}
+
 AMOUNT_TAIL_RE = re.compile(
     r"^(?P<desc>.+?)(?:\s+|(?<=[^\d\s]))(?P<amount>\d{1,3}(?:,\d{3})+|\d+)(?P<dec>\.\d{1,2})?\s*(?:บาท|บ\.|฿|thb)?$",
     re.IGNORECASE,
@@ -252,6 +350,7 @@ class ParsedTransaction:
     description: str
     amount: Decimal
     raw_text: str
+    bank: str = ""
 
 
 @dataclass(frozen=True)
@@ -265,6 +364,34 @@ class ParsedCommand:
 ParseResult = ParsedTransaction | ParsedCommand | None
 
 
+def normalize_bank(raw_bank: str) -> str:
+    """Normalize Thai/English bank names or codes into a consistent display label."""
+    cleaned = " ".join((raw_bank or "").strip().split())
+    if not cleaned:
+        return ""
+    lowered = cleaned.lower()
+    for canonical, aliases in BANK_RULES:
+        if lowered == canonical.lower() or any(alias in lowered for alias in aliases):
+            return canonical
+    # Return trimmed original bank name if unrecognized but non-empty (e.g. a smaller bank)
+    if lowered in ("unknown", "none", "null", "n/a", "-", "ไม่ทราบ", "ไม่ระบุ"):
+        return ""
+    return cleaned[:40]
+
+
+def _extract_trailing_bank(body: str) -> tuple[str, str]:
+    """Strip an optional trailing bank token after the amount, e.g. 'ค่ากาแฟ 75 kbank'."""
+    parts = body.rsplit(" ", 1)
+    if len(parts) != 2:
+        return body, ""
+    head, tail = parts[0].strip(), parts[1].strip()
+    if tail.lower() in TRAILING_BANK_TOKENS:
+        bank = normalize_bank(tail)
+        if bank:
+            return head, bank
+    return body, ""
+
+
 def get_configured_prefixes() -> tuple[str, ...]:
     raw = os.environ.get("MESSAGE_PREFIXES", "").strip()
     if not raw:
@@ -273,14 +400,18 @@ def get_configured_prefixes() -> tuple[str, ...]:
     return prefixes or DEFAULT_PREFIXES
 
 
-def _classify_category(tx_type: TxType, description: str) -> str:
-    lowered = description.lower()
+def classify_category(tx_type: TxType, description: str, suggested: str = "") -> str:
+    """Classify category using keyword rules first, falling back to AI suggestion or default."""
+    lowered = (description or "").lower()
     rules = INCOME_CATEGORY_RULES if tx_type == "income" else EXPENSE_CATEGORY_RULES
     for category, keywords in rules:
         if not keywords:
-            return category
+            break
         if any(kw in lowered for kw in keywords):
             return category
+
+    if suggested and suggested in VALID_CATEGORIES:
+        return suggested
     return "รายรับอื่นๆ" if tx_type == "income" else "รายจ่ายทั่วไป"
 
 
@@ -291,20 +422,12 @@ def _classify_tx_type(prefix: str, description: str) -> TxType:
         return "expense"
 
     lowered = description.lower()
-
-    # Check income keywords first (e.g., "เงินเดือน", "เงินฝาก", "เงินเก็บ")
-    # Exception: "ให้เงินลูก" / "ให้เงิน" is an expense even though it contains "เงิน"
     if any(kw in lowered for kw in INCOME_KEYWORDS):
         return "income"
-
-    # Phrases starting with "ค่า..." (except "ค่าคอม" already caught above) are expenses
     if description.startswith("ค่า"):
         return "expense"
-
     if any(kw in lowered for kw in EXPENSE_KEYWORDS):
         return "expense"
-
-    # Sensible default for daily tracking: expense
     return "expense"
 
 
@@ -320,19 +443,7 @@ def parse_message(
     *,
     require_prefix: bool = True,
 ) -> ParseResult:
-    """Parse a raw LINE text message.
-
-    Args:
-        text: Raw message text from LINE or web quick-entry.
-        prefixes: Optional tuple of prefix strings (default: #, ., /, +, -).
-        require_prefix: When True (group chats), messages without a prefix are ignored.
-                        When False (1-on-1 personal chat with bot), prefix is optional.
-
-    Returns:
-        - ParsedCommand for recognized commands (e.g. "สรุป", "#ลบ", "เปิดกราฟ")
-        - ParsedTransaction for valid income/expense records
-        - None for normal chat messages that should be ignored
-    """
+    """Parse a raw LINE text message (with optional trailing bank tag)."""
     if not text:
         return None
 
@@ -353,7 +464,7 @@ def parse_message(
     if not body:
         return None
 
-    # 1. Check commands (exact match or command + space + argument, e.g., "สรุป 2026-12")
+    # 1. Check commands (exact match or command + space + argument)
     parts = body.split(" ", 1)
     cmd_key = parts[0].lower()
     if cmd_key in COMMAND_MAP:
@@ -364,8 +475,16 @@ def parse_message(
             raw_text=cleaned,
         )
 
-    # 2. Match description + trailing amount
-    match = AMOUNT_TAIL_RE.match(body)
+    # 2. Extract optional trailing bank tag (e.g., "ค่ากาแฟ 75 kbank")
+    body_without_bank, bank = _extract_trailing_bank(body)
+
+    # 3. Match description + trailing amount
+    match = AMOUNT_TAIL_RE.match(body_without_bank)
+    if not match and bank:
+        # Retry with full body in case the trailing token was part of the description
+        match = AMOUNT_TAIL_RE.match(body)
+        bank = ""
+
     if not match:
         return None
 
@@ -383,7 +502,7 @@ def parse_message(
         return None
 
     tx_type = _classify_tx_type(matched_prefix, description)
-    category = _classify_category(tx_type, description)
+    category = classify_category(tx_type, description)
 
     return ParsedTransaction(
         kind="transaction",
@@ -392,6 +511,7 @@ def parse_message(
         description=description,
         amount=amount,
         raw_text=cleaned,
+        bank=bank,
     )
 
 

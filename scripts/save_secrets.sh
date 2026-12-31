@@ -19,6 +19,7 @@ read -rp "1) ใส่ LINE Channel Secret (เว้นว่างเพื่
 read -rp "2) ใส่ LINE Channel Access Token (เว้นว่างเพื่อคงค่าเดิม): " LINE_TOKEN
 read -rp "3) ใส่ Dashboard PIN (เช่น 2569, พิมพ์ '-' เพื่อลบ PIN, หรือเว้นว่างเพื่อคงค่าเดิม): " DASH_PIN
 read -rp "4) ใส่ Dashboard URL [${DEFAULT_URL:-https://expense.nuengkrub.com}]: " DASH_URL
+read -rp "5) ใส่ Gemini API Key สำหรับอ่านสลิปธนาคาร (เว้นว่างเพื่อคงค่าเดิม): " GEMINI_KEY
 DASH_URL="${DASH_URL:-${DEFAULT_URL:-https://expense.nuengkrub.com}}"
 
 put_param() {
@@ -51,6 +52,10 @@ fi
 
 if [[ -n "$DASH_URL" ]]; then
   put_param "DASHBOARD_URL" "$DASH_URL" "String"
+fi
+
+if [[ -n "$GEMINI_KEY" ]]; then
+  put_param "GEMINI_API_KEY" "$GEMINI_KEY" "SecureString"
 fi
 
 echo ""

@@ -48,7 +48,7 @@ Globals:
     Runtime: python3.13
     Architectures:
       - arm64
-    Timeout: 10
+    Timeout: 25
     MemorySize: 256
     Environment:
       Variables:

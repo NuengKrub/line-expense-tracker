@@ -38,6 +38,26 @@ const INCOME_CATEGORIES = [
   "รายรับอื่นๆ",
 ];
 
+const BANK_COLORS = {
+  "กสิกรไทย (KBANK)": "#138f2d",
+  "ไทยพาณิชย์ (SCB)": "#4e2a84",
+  "กรุงไทย (KTB)": "#00a5e3",
+  "กรุงเทพ (BBL)": "#1e4598",
+  "กรุงศรี (BAY)": "#d49b00",
+  "ทีทีบี (ttb)": "#0050f0",
+  "ออมสิน (GSB)": "#d81b60",
+  "ยูโอบี (UOB)": "#0b3975",
+  "ธ.ก.ส. (BAAC)": "#2e7d32",
+  "TrueMoney": "#f26522",
+  "พร้อมเพย์ (PromptPay)": "#113f67",
+  "เงินสด": "#475569",
+  "ไม่ระบุธนาคาร": "#808f8a",
+};
+
+function getBankColor(bankName) {
+  return BANK_COLORS[bankName] || "#0f4c5c";
+}
+
 const state = {
   ledger: "",
   ledgers: [],
@@ -45,6 +65,7 @@ const state = {
   chartMode: "daily", // "daily" | "monthly"
   filterType: "",
   filterCategory: "",
+  filterBank: "",
   search: "",
   summary: null,
   transactions: [],
@@ -74,6 +95,9 @@ const els = {
   barChartContainer: document.getElementById("barChartContainer"),
   donutChartContainer: document.getElementById("donutChartContainer"),
   categoryBreakdownList: document.getElementById("categoryBreakdownList"),
+  bankBreakdownGrid: document.getElementById("bankBreakdownGrid"),
+  clearBankFilterBtn: document.getElementById("clearBankFilterBtn"),
+  bankFilter: document.getElementById("bankFilter"),
   categoryFilter: document.getElementById("categoryFilter"),
   searchInput: document.getElementById("searchInput"),
   txTableBody: document.getElementById("txTableBody"),
@@ -88,6 +112,7 @@ const els = {
   addDate: document.getElementById("addDate"),
   addDesc: document.getElementById("addDesc"),
   addCategory: document.getElementById("addCategory"),
+  addBank: document.getElementById("addBank"),
   addAmount: document.getElementById("addAmount"),
   settingsModal: document.getElementById("settingsModal"),
   openSettingsBtn: document.getElementById("openSettingsBtn"),
@@ -223,6 +248,8 @@ async function refreshAll() {
     renderKPIs();
     renderBarChart();
     renderDonutChart();
+    renderBankBreakdown();
+    populateBankFilter();
     populateCategoryFilter();
     renderTable();
   } catch (err) {
@@ -420,6 +447,69 @@ function renderDonutChart() {
   });
 }
 
+function renderBankBreakdown() {
+  const banks = state.summary?.expense_by_bank || [];
+  els.clearBankFilterBtn.classList.toggle("hidden", !state.filterBank);
+
+  if (!banks.length) {
+    els.bankBreakdownGrid.innerHTML = `<div class="empty-state" style="padding:18px;grid-column:1/-1">ยังไม่มีรายจ่ายแยกตามธนาคารในเดือนนี้ — ลองส่งรูปสลิปเข้าแชท LINE หรือพิมพ์ <strong>ค่ากาแฟ 75 kbank</strong></div>`;
+    return;
+  }
+
+  els.bankBreakdownGrid.innerHTML = banks
+    .map((b) => {
+      const color = getBankColor(b.bank);
+      const active = state.filterBank === b.bank ? "active" : "";
+      return `
+        <div class="bank-tile ${active}" data-bank="${escapeHtml(b.bank)}" role="button" tabindex="0">
+          <div class="bank-tile-head">
+            <span class="bank-label">
+              <span class="bank-dot" style="background:${color}"></span>
+              <span>${escapeHtml(b.bank)}</span>
+            </span>
+          </div>
+          <div class="bank-amt">-${formatBaht(b.total)} ฿</div>
+          <div class="bank-bar-track">
+            <div class="bank-bar-fill" style="width:${Math.max(b.pct, 3)}%; background:${color}"></div>
+          </div>
+          <div class="bank-meta">
+            <span>${b.count} รายการ</span>
+            <span>${b.pct}%</span>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  els.bankBreakdownGrid.querySelectorAll(".bank-tile").forEach((tile) => {
+    tile.addEventListener("click", () => toggleBankFilter(tile.dataset.bank));
+  });
+}
+
+function toggleBankFilter(bank) {
+  state.filterBank = state.filterBank === bank ? "" : bank;
+  els.bankFilter.value = state.filterBank;
+  renderBankBreakdown();
+  renderTable();
+}
+
+function populateBankFilter() {
+  const uniqueBanks = [
+    ...new Set(
+      state.transactions.map((t) => (t.bank || "").trim() || "ไม่ระบุธนาคาร")
+    ),
+  ];
+  const current = state.filterBank;
+  els.bankFilter.innerHTML =
+    `<option value="">ทุกธนาคาร</option>` +
+    uniqueBanks.map((b) => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join("");
+  if (uniqueBanks.includes(current)) {
+    els.bankFilter.value = current;
+  } else {
+    state.filterBank = "";
+  }
+}
+
 function toggleCategoryFilter(cat) {
   state.filterCategory = state.filterCategory === cat ? "" : cat;
   els.categoryFilter.value = state.filterCategory;
@@ -444,8 +534,12 @@ function renderTable() {
   const filtered = state.transactions.filter((tx) => {
     if (state.filterType && tx.type !== state.filterType) return false;
     if (state.filterCategory && tx.category !== state.filterCategory) return false;
+    if (state.filterBank) {
+      const txBank = (tx.bank || "").trim() || "ไม่ระบุธนาคาร";
+      if (txBank !== state.filterBank) return false;
+    }
     if (q) {
-      const hay = `${tx.description} ${tx.category} ${tx.raw_text}`.toLowerCase();
+      const hay = `${tx.description} ${tx.category} ${tx.bank || ""} ${tx.raw_text}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -460,7 +554,7 @@ function renderTable() {
   if (!filtered.length) {
     els.txTableBody.innerHTML = `
       <tr>
-        <td colspan="6" class="empty-state">ไม่พบรายการที่ตรงกับเงื่อนไข — ลองพิมพ์ <strong>#ค่ากาแฟ 75</strong> ด้านบนได้เลย</td>
+        <td colspan="7" class="empty-state">ไม่พบรายการที่ตรงกับเงื่อนไข — ลองส่งรูปสลิปใน LINE หรือพิมพ์ <strong>ค่ากาแฟ 75 kbank</strong></td>
       </tr>
     `;
     return;
@@ -470,6 +564,10 @@ function renderTable() {
     .map((tx) => {
       const isInc = tx.type === "income";
       const timePart = (tx.created_at || "").slice(11, 16);
+      const bankName = (tx.bank || "").trim();
+      const bankCell = bankName
+        ? `<span class="bank-pill"><span class="bank-dot" style="background:${getBankColor(bankName)}"></span>${escapeHtml(bankName)}</span>`
+        : `<span style="color:var(--text-soft)">—</span>`;
       return `
         <tr>
           <td>
@@ -480,6 +578,7 @@ function renderTable() {
             <div class="desc-main">${escapeHtml(tx.description)}</div>
             ${tx.raw_text ? `<div class="desc-raw">${escapeHtml(tx.raw_text)}</div>` : ""}
           </td>
+          <td>${bankCell}</td>
           <td><span class="badge badge-cat">${escapeHtml(tx.category)}</span></td>
           <td>
             <span class="badge ${isInc ? "badge-income" : "badge-expense"}">
@@ -570,6 +669,7 @@ function syncAddCategories() {
 function openAddModal() {
   els.addDate.value = getTodayBangkok();
   els.addDesc.value = "";
+  els.addBank.value = "";
   els.addAmount.value = "";
   syncAddCategories();
   els.addModal.classList.remove("hidden");
@@ -600,6 +700,7 @@ async function handleManualAdd(e) {
       tx_date: els.addDate.value,
       description: els.addDesc.value.trim(),
       category: els.addCategory.value,
+      bank: els.addBank.value,
       amount: Number(els.addAmount.value),
     };
     const res = await apiFetch("/api/transactions", {
@@ -629,6 +730,7 @@ function initEvents() {
   els.ledgerSelect.addEventListener("change", () => {
     state.ledger = els.ledgerSelect.value;
     state.filterCategory = "";
+    state.filterBank = "";
     refreshAll();
   });
 
@@ -671,6 +773,19 @@ function initEvents() {
       state.filterType = btn.dataset.filterType;
       renderTable();
     });
+  });
+
+  els.bankFilter.addEventListener("change", () => {
+    state.filterBank = els.bankFilter.value;
+    renderBankBreakdown();
+    renderTable();
+  });
+
+  els.clearBankFilterBtn.addEventListener("click", () => {
+    state.filterBank = "";
+    els.bankFilter.value = "";
+    renderBankBreakdown();
+    renderTable();
   });
 
   els.categoryFilter.addEventListener("change", () => {

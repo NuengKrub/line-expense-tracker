@@ -103,6 +103,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         month = _resolve_month(query)
         tx_type = (query.get("type") or "").strip().lower()
         category = (query.get("category") or "").strip()
+        bank = (query.get("bank") or "").strip()
         search = (query.get("q") or "").strip().lower()
 
         items = repo.list_by_prefix(ledger_id, month)
@@ -110,12 +111,18 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             items = [x for x in items if x["type"] == tx_type]
         if category:
             items = [x for x in items if x["category"] == category]
+        if bank:
+            if bank == "ไม่ระบุธนาคาร":
+                items = [x for x in items if not (x.get("bank") or "").strip()]
+            else:
+                items = [x for x in items if (x.get("bank") or "").strip() == bank]
         if search:
             items = [
                 x
                 for x in items
                 if search in x["description"].lower()
                 or search in x["category"].lower()
+                or search in (x.get("bank") or "").lower()
                 or search in x["raw_text"].lower()
                 or search in x.get("user_name", "").lower()
             ]
@@ -153,6 +160,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         category = (body.get("category") or "").strip() or (
             "รายรับอื่นๆ" if tx_type == "income" else "รายจ่ายทั่วไป"
         )
+        bank = (body.get("bank") or "").strip()
         if not description:
             return _json_response(400, {"error": "description is required"})
 
@@ -174,6 +182,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             ledger_id=target_ledger,
             tx_type=tx_type,
             category=category,
+            bank=bank,
             description=description,
             amount=amount,
             raw_text=body.get("raw_text") or f"{description} {amount}",
@@ -215,7 +224,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         buf = io.StringIO()
         buf.write("\ufeff")
         writer = csv.writer(buf)
-        writer.writerow(["วันที่", "เวลา", "ผู้บันทึก", "ประเภท", "หมวดหมู่", "รายการ", "จำนวนเงิน (บาท)", "ข้อความดิบ", "แหล่งที่มา"])
+        writer.writerow(["วันที่", "เวลา", "ผู้บันทึก", "ธนาคาร", "ประเภท", "หมวดหมู่", "รายการ", "จำนวนเงิน (บาท)", "ข้อความดิบ", "แหล่งที่มา"])
         for item in items:
             tx_label = "รายรับ" if item["type"] == "income" else "รายจ่าย"
             time_part = item["created_at"][11:19] if len(item["created_at"]) >= 19 else ""
@@ -224,6 +233,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                     item["tx_date"],
                     time_part,
                     item.get("user_name") or item.get("user_id") or "",
+                    item.get("bank") or "",
                     tx_label,
                     item["category"],
                     item["description"],
