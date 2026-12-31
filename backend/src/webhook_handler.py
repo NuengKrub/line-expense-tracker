@@ -787,9 +787,14 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
         results.append(outcome)
         if outcome.get("reply") and reply_token and channel_access_token:
-            quick_replies = build_quick_reply_items(
-                is_group=is_group,
-                dashboard_url=outcome.get("dashboard_url", ""),
+            # 1-on-1 chats use the persistent Rich Menu; keep Quick Reply only in group/room chats.
+            quick_replies = (
+                build_quick_reply_items(
+                    is_group=True,
+                    dashboard_url=outcome.get("dashboard_url", ""),
+                )
+                if is_group
+                else None
             )
             reply_text(
                 reply_token,

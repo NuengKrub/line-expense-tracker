@@ -25,7 +25,7 @@ from db import (
     get_repository,
     now_bangkok,
 )
-from line_client import build_quick_reply_items, push_text
+from line_client import push_text
 from parser import format_currency, get_category_emoji
 
 logger = logging.getLogger(__name__)
@@ -235,8 +235,7 @@ def run_scheduled_summary(
             continue
 
         try:
-            quick_replies = build_quick_reply_items(is_group=False, dashboard_url=dashboard_url)
-            push_text(ledger_id, text, access_token, quick_reply_items=quick_replies)
+            push_text(ledger_id, text, access_token)
             pushed.append({"ledger_id": ledger_id, "status": "sent"})
         except Exception as exc:
             logger.exception("Scheduled push failed for %s", ledger_id)
