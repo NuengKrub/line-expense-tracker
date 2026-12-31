@@ -1,6 +1,8 @@
 # ระบบบันทึกรายรับ-รายจ่าย LINE + AWS (Python)
 
-ระบบจดรายรับ-รายจ่ายผ่าน **LINE Messaging API** ทำงานแบบ Serverless บน **AWS (Python 3.12 + DynamoDB + API Gateway + CloudFront + S3)** พร้อมหน้าเว็บ **ตารางและกราฟ** รองรับโดเมน **`expense.nuengkrub.com`**
+ระบบจดรายรับ-รายจ่ายผ่าน **LINE Messaging API** (รองรับพิมพ์ข้อความ 1-1 / กลุ่ม, พิมพ์หลายบรรทัด, อ่านรูปสลิปธนาคารด้วย Gemini Vision) ทำงานแบบ Serverless บน **AWS (Python 3.13 + DynamoDB + API Gateway + CloudFront + S3 + SSM)** พร้อมหน้าเว็บ **ตารางและกราฟ 3 ระดับ (รายวัน / รายเดือน / รายปี)** รองรับโดเมน **`expense.nuengkrub.com`**
+
+> 📘 **สรุปการทำงานและไดอะแกรมทั้งระบบ**: อ่านได้ที่ [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 
 ---
 
