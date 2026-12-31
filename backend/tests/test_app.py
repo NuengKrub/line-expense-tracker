@@ -660,6 +660,108 @@ class TestNewFeaturesPack(unittest.TestCase):
         self.assertIn("สรุปยอดทั้งปี 2569", line_yr["reply"])
         self.assertIn("45,000", line_yr["reply"])
 
+    def test_daily_details_api_csv_and_line_commands(self) -> None:
+        self.repo.add_transaction(
+            ledger_id="U_DAY",
+            tx_type="income",
+            category="เงินเดือนและรายได้",
+            description="เงินเดือน",
+            amount=30000,
+            created_at="2026-12-30T08:30:00+07:00",
+        )
+        self.repo.add_transaction(
+            ledger_id="U_DAY",
+            tx_type="expense",
+            category="เครื่องดื่มและขนม",
+            bank="กสิกรไทย (KBANK)",
+            description="กาแฟ",
+            amount=75,
+            created_at="2026-12-30T09:15:00+07:00",
+        )
+        self.repo.add_transaction(
+            ledger_id="U_DAY",
+            tx_type="expense",
+            category="อาหาร",
+            bank="ไทยพาณิชย์ (SCB)",
+            description="ค่าเตี๋ยว",
+            amount=60,
+            created_at="2026-12-30T12:20:00+07:00",
+        )
+        # Another day should NOT appear in 2026-12-30 daily query
+        self.repo.add_transaction(
+            ledger_id="U_DAY",
+            tx_type="expense",
+            category="เดินทาง",
+            description="ค่าทางด่วน",
+            amount=50,
+            created_at="2026-12-29T18:00:00+07:00",
+        )
+
+        # GET /api/daily with Buddhist year 2569-12-30 -> 2026-12-30
+        d_resp = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "GET", "path": "/api/daily"}},
+                "headers": {"X-Ledger-Id": "U_DAY"},
+                "queryStringParameters": {"date": "2569-12-30"},
+            },
+            None,
+        )
+        self.assertEqual(d_resp["statusCode"], 200)
+        d_data = json.loads(d_resp["body"])
+        self.assertEqual(d_data["date"], "2026-12-30")
+        self.assertEqual(d_data["total_income"], 30000.0)
+        self.assertEqual(d_data["total_expense"], 135.0)
+        self.assertEqual(d_data["net_balance"], 29865.0)
+        self.assertEqual(d_data["tx_count"], 3)
+        self.assertEqual(len(d_data["items"]), 3)
+        banks = {b["bank"]: b["total"] for b in d_data["expense_by_bank"]}
+        self.assertEqual(banks["กสิกรไทย (KBANK)"], 75.0)
+        self.assertEqual(banks["ไทยพาณิชย์ (SCB)"], 60.0)
+
+        # Single-day CSV export
+        csv_resp = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "GET", "path": "/api/export"}},
+                "headers": {"X-Ledger-Id": "U_DAY"},
+                "queryStringParameters": {"date": "2026-12-30"},
+            },
+            None,
+        )
+        self.assertEqual(csv_resp["statusCode"], 200)
+        self.assertIn("expenses-day-2026-12-30.csv", csv_resp["headers"]["Content-Disposition"])
+        self.assertIn("กาแฟ", csv_resp["body"])
+        self.assertIn("ค่าเตี๋ยว", csv_resp["body"])
+        self.assertNotIn("ค่าทางด่วน", csv_resp["body"])
+
+        # LINE command: รายวัน 2026-12-30 (and Buddhist year)
+        line_day = webhook_handler.process_text_message(
+            text="รายวัน 2569-12-30", ledger_id="U_DAY", require_prefix=False
+        )
+        self.assertEqual(line_day["command"], "summary_day")
+        self.assertIn("09:15", line_day["reply"])
+        self.assertIn("กาแฟ", line_day["reply"])
+        self.assertIn("ค่าเตี๋ยว", line_day["reply"])
+        self.assertIn("กสิกรไทย (KBANK)", line_day["reply"])
+        self.assertIn("135", line_day["reply"])
+
+        # LINE command: สรุปวันนี้ (when recording today)
+        webhook_handler.process_text_message(
+            text="ค่าขนม 45 kbank", ledger_id="U_DAY", require_prefix=False
+        )
+        line_today = webhook_handler.process_text_message(
+            text="สรุปวันนี้", ledger_id="U_DAY", require_prefix=False
+        )
+        self.assertEqual(line_today["command"], "summary_today")
+        self.assertIn("ค่าขนม", line_today["reply"])
+        self.assertIn("45", line_today["reply"])
+
+        # LINE command: รายวัน เมื่อวาน
+        line_yest = webhook_handler.process_text_message(
+            text="รายวัน เมื่อวาน", ledger_id="U_DAY", require_prefix=False
+        )
+        self.assertEqual(line_yest["command"], "summary_day")
+        self.assertIn("รายละเอียดประจำวัน", line_yest["reply"])
+
 
 if __name__ == "__main__":
     unittest.main()

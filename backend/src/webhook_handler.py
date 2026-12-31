@@ -143,7 +143,8 @@ def _format_help(dashboard_url: str, *, is_group: bool) -> str:
         f"• {p}เงินเดือน 45000 / {p}เงินเก็บ 5000 / +ขายของ 800",
         "",
         "⚡ คำสั่งลัด (หรือกดปุ่มด้านล่าง):",
-        f"• {p}สรุปวันนี้ — ยอดวันนี้",
+        f"• {p}สรุปวันนี้ / {p}รายวัน — รายละเอียดทุกรายการวันนี้",
+        f"• {p}รายวัน เมื่อวาน / {p}รายวัน 30 — ดูรายละเอียดวันอื่น",
         f"• {p}สรุป — ยอดเดือนนี้",
         f"• {p}สรุปธนาคาร — ยอดแยกตามธนาคาร",
         f"• {p}สรุปปี — ยอดรวมทั้งปี",
@@ -425,22 +426,58 @@ def process_text_message(
                 ),
             }
 
-        if parsed.command == "summary_today":
-            items = repo.list_by_prefix(ledger_id, today_str)
-            inc = sum(x["amount"] for x in items if x["type"] == "income")
-            exp = sum(x["amount"] for x in items if x["type"] == "expense")
+        if parsed.command in ("summary_today", "summary_day"):
+            arg = parsed.argument.strip()
+            target_date = today_str
+            if arg in ("เมื่อวาน", "yesterday"):
+                from datetime import timedelta as _td  # noqa: PLC0415
+
+                target_date = (now_bangkok() - _td(days=1)).strftime("%Y-%m-%d")
+            elif re.match(r"^\d{4}-\d{2}-\d{2}$", arg):
+                yr = int(arg[:4])
+                target_date = f"{yr - 543:04d}{arg[4:]}" if yr >= 2400 else arg
+            elif re.match(r"^\d{1,2}$", arg):
+                day_num = int(arg)
+                if 1 <= day_num <= 31:
+                    target_date = f"{month_str}-{day_num:02d}"
+
+            items = repo.list_by_prefix(ledger_id, target_date)
+            # Show chronological order (morning -> evening) for easy daily reading
+            chrono = list(reversed(items))
+            inc = sum(x["amount"] for x in chrono if x["type"] == "income")
+            exp = sum(x["amount"] for x in chrono if x["type"] == "expense")
             net = inc - exp
             net_emoji = "😊" if net >= 0 else "😅"
-            reply = (
-                f"📅 สรุปยอดวันนี้{owner_tag} ({today_str})\n"
-                f"• 💰 รายรับ: +{format_currency(inc)} ฿\n"
-                f"• 💸 รายจ่าย: -{format_currency(exp)} ฿\n"
-                f"• {net_emoji} คงเหลือ: {format_currency(net)} ฿ ({len(items)} รายการ)"
+
+            lines = [f"📅 รายละเอียดประจำวัน{owner_tag} ({target_date})"]
+            if not chrono:
+                lines.append("• ยังไม่มีรายการในวันนี้ครับ")
+            else:
+                max_show = 25
+                for item in chrono[:max_show]:
+                    t_str = item["created_at"][11:16] if len(item["created_at"]) >= 16 else ""
+                    emoji = get_category_emoji(item["category"])
+                    sign = "+" if item["type"] == "income" else "-"
+                    bank_tag = f" [{item['bank']}]" if item.get("bank") else ""
+                    lines.append(
+                        f"• {t_str} {emoji} {item['description']}: {sign}{format_currency(item['amount'])} ฿{bank_tag}"
+                    )
+                if len(chrono) > max_show:
+                    lines.append(f"  ...และอีก {len(chrono) - max_show} รายการ (ดูทั้งหมดในเว็บ)")
+                lines.append("━━━━━━━━━━")
+
+            lines.extend(
+                [
+                    f"• 💰 รายรับ: +{format_currency(inc)} ฿",
+                    f"• 💸 รายจ่าย: -{format_currency(exp)} ฿",
+                    f"• {net_emoji} คงเหลือ: {format_currency(net)} ฿ ({len(chrono)} รายการ)",
+                ]
             )
             return {
                 "action": "command",
-                "command": "summary_today",
-                "reply": reply,
+                "command": parsed.command,
+                "date": target_date,
+                "reply": "\n".join(lines),
                 "dashboard_url": dashboard_url,
             }
 

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261231c" />
+  <link rel="stylesheet" href="styles.css?v=20261231d" />
 </head>
 <body>
   <header class="topbar">
@@ -24,9 +24,16 @@
       <div class="topbar-controls">
         <span id="ownerBadge" class="owner-badge" title="สมุดบัญชีส่วนตัวของคุณ">👤 สมุดส่วนตัว</span>
 
-        <div class="segmented" role="tablist" aria-label="สลับมุมมองรายเดือนและรายปี">
+        <div class="segmented" role="tablist" aria-label="สลับมุมมองรายวัน รายเดือน และรายปี">
+          <button id="viewDailyBtn" class="seg-btn" type="button" role="tab" aria-selected="false">รายวัน</button>
           <button id="viewMonthlyBtn" class="seg-btn active" type="button" role="tab" aria-selected="true">รายเดือน</button>
           <button id="viewYearlyBtn" class="seg-btn" type="button" role="tab" aria-selected="false">รายปี</button>
+        </div>
+
+        <div id="dayPickerWrap" class="month-picker hidden" role="group" aria-label="เลือกวันที่">
+          <button id="prevDayBtn" class="icon-btn" type="button" title="วันก่อนหน้า" aria-label="วันก่อนหน้า">‹</button>
+          <span id="dayLabel" class="month-label day-label">31 ธ.ค. 2569</span>
+          <button id="nextDayBtn" class="icon-btn" type="button" title="วันถัดไป" aria-label="วันถัดไป">›</button>
         </div>
 
         <div id="monthPickerWrap" class="month-picker" role="group" aria-label="เลือกเดือน">
@@ -59,6 +66,97 @@
       </p>
       <p class="private-gate-hint">เปิดจาก LINE เพียงครั้งเดียว เครื่องนี้จะจำสิทธิ์ส่วนตัวของคุณไว้ให้อัตโนมัติ</p>
     </div>
+  </section>
+
+  <!-- DAILY DETAILS VIEW -->
+  <section id="dailyMain" class="container main-content hidden" aria-label="รายละเอียดรายรับ-รายจ่ายประจำวัน">
+    <section class="card daily-toolbar-card" aria-label="เลือกวันที่ด่วน">
+      <div class="daily-shortcuts">
+        <button id="dailyTodayBtn" type="button" class="chip">📅 วันนี้</button>
+        <button id="dailyYesterdayBtn" type="button" class="chip">⏪ เมื่อวาน</button>
+        <input id="dailyDateInput" type="date" class="text-input daily-date-input" aria-label="เลือกวันที่ต้องการดู" />
+      </div>
+      <div class="daily-actions">
+        <button id="dailyQuickAddBtn" type="button" class="btn btn-primary">+ เพิ่มรายการวันนี้</button>
+        <button id="exportDailyCsvBtn" type="button" class="btn btn-secondary">Export CSV วันนี้</button>
+      </div>
+    </section>
+
+    <div id="dailyReplyBanner" class="bot-reply hidden" role="status" aria-live="polite"></div>
+
+    <section class="kpi-grid" aria-label="สรุปยอดประจำวัน">
+      <article class="card kpi-card">
+        <p class="kpi-label">รายรับวันนี้</p>
+        <p id="dKpiIncome" class="kpi-value text-income">0 ฿</p>
+        <p id="dKpiIncomeSub" class="kpi-sub">0 รายการรับเข้า</p>
+      </article>
+      <article class="card kpi-card">
+        <p class="kpi-label">รายจ่ายวันนี้</p>
+        <p id="dKpiExpense" class="kpi-value text-expense">0 ฿</p>
+        <p id="dKpiExpenseSub" class="kpi-sub">0 รายการจ่ายออก</p>
+      </article>
+      <article class="card kpi-card">
+        <p class="kpi-label">คงเหลือวันนี้</p>
+        <p id="dKpiNet" class="kpi-value">0 ฿</p>
+        <p id="dKpiNetSub" class="kpi-sub">สรุปสุทธิของวัน</p>
+      </article>
+      <article class="card kpi-card">
+        <p class="kpi-label">จำนวนรายการ</p>
+        <p id="dKpiCount" class="kpi-value">0 รายการ</p>
+        <p id="dKpiDateSub" class="kpi-sub">-</p>
+      </article>
+    </section>
+
+    <section class="charts-grid daily-charts-grid" aria-label="กราฟสัดส่วนรายจ่ายประจำวัน">
+      <article class="card chart-card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">สัดส่วนรายจ่ายวันนี้ตามหมวดหมู่</h2>
+            <p class="card-subtitle">แยกตามประเภทการใช้จ่ายในวันที่เลือก</p>
+          </div>
+        </div>
+        <div class="donut-layout">
+          <div id="dailyDonutChart" class="donut-stage"></div>
+          <ul id="dailyCatList" class="cat-list"></ul>
+        </div>
+      </article>
+
+      <article class="card bank-card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">ยอดรายจ่ายวันนี้แยกตามธนาคาร</h2>
+            <p class="card-subtitle">จากสลิปธนาคารและรายการที่ระบุธนาคารในวันนี้</p>
+          </div>
+        </div>
+        <div id="dailyBankGrid" class="bank-grid"></div>
+      </article>
+    </section>
+
+    <section class="card table-card" aria-label="รายการทั้งหมดของวันที่เลือก">
+      <div class="table-toolbar">
+        <div>
+          <h2 id="dailyTableTitle" class="card-title">รายการประจำวัน</h2>
+          <p id="dailyTableMeta" class="card-subtitle">กำลังโหลดข้อมูล...</p>
+        </div>
+        <button id="backToMonthBtn" type="button" class="btn btn-secondary">← ดูภาพรวมทั้งเดือน</button>
+      </div>
+      <div class="table-wrap">
+        <table class="tx-table">
+          <thead>
+            <tr>
+              <th>เวลา</th>
+              <th>รายการ</th>
+              <th>ธนาคาร</th>
+              <th>หมวดหมู่</th>
+              <th>ประเภท</th>
+              <th class="col-amount">จำนวนเงิน (฿)</th>
+              <th class="col-action">จัดการ</th>
+            </tr>
+          </thead>
+          <tbody id="dailyTxTableBody"></tbody>
+        </table>
+      </div>
+    </section>
   </section>
 
   <!-- MONTHLY VIEW -->
@@ -474,6 +572,6 @@
   <!-- Hover Tooltip for Charts -->
   <div id="chartTooltip" class="chart-tooltip hidden" role="tooltip"></div>
 
-  <script src="app.js?v=20261231c"></script>
+  <script src="app.js?v=20261231d"></script>
 </body>
 </html>

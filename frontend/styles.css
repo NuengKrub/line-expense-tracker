@@ -1151,3 +1151,74 @@ body {
     font-size: 1.32rem;
   }
 }
+
+/* Daily Details View */
+.day-label {
+  min-width: 126px;
+}
+
+.daily-toolbar-card {
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.daily-shortcuts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.daily-date-input {
+  width: auto;
+  min-width: 152px;
+  padding: 6px 10px;
+  font-size: 0.84rem;
+}
+
+.daily-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.daily-charts-grid {
+  grid-template-columns: 1fr 1fr;
+}
+
+.bar-group.clickable {
+  cursor: pointer;
+}
+
+.bar-group.clickable:hover rect:not([fill="transparent"]) {
+  filter: brightness(1.08);
+}
+
+.date-jump-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--primary);
+  cursor: pointer;
+  text-decoration: underline dotted rgba(15, 76, 92, 0.45);
+  text-underline-offset: 2px;
+}
+
+.date-jump-btn:hover {
+  text-decoration: underline solid var(--primary);
+}
+
+@media (max-width: 960px) {
+  .daily-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+

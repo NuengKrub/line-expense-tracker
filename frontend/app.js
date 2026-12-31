@@ -10,6 +10,8 @@ const THAI_MONTHS_SHORT = [
   "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค.",
 ];
 
+const THAI_WEEKDAYS_SHORT = ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."];
+
 const CAT_COLORS = [
   "#0f4c5c",
   "#d6453a",
@@ -70,7 +72,8 @@ const state = {
   ledger: localStorage.getItem("expense_ledger_id") || "",
   sig: localStorage.getItem("expense_ledger_sig") || "",
   ownerName: "",
-  view: "monthly", // "monthly" | "yearly"
+  view: "monthly", // "daily" | "monthly" | "yearly"
+  date: getTodayBangkok(),
   month: getCurrentMonthBangkok(),
   year: getCurrentMonthBangkok().slice(0, 4),
   chartMode: "daily", // "daily" | "monthly"
@@ -78,6 +81,7 @@ const state = {
   filterCategory: "",
   filterBank: "",
   search: "",
+  daily: null,
   summary: null,
   yearly: null,
   transactions: [],
@@ -91,18 +95,47 @@ const els = {
   ownerBadge: document.getElementById("ownerBadge"),
   privateGate: document.getElementById("privateGate"),
   privateGateMsg: document.getElementById("privateGateMsg"),
+  dailyMain: document.getElementById("dailyMain"),
   dashboardMain: document.getElementById("dashboardMain"),
   yearlyMain: document.getElementById("yearlyMain"),
+  viewDailyBtn: document.getElementById("viewDailyBtn"),
   viewMonthlyBtn: document.getElementById("viewMonthlyBtn"),
   viewYearlyBtn: document.getElementById("viewYearlyBtn"),
+  dayPickerWrap: document.getElementById("dayPickerWrap"),
   monthPickerWrap: document.getElementById("monthPickerWrap"),
   yearPickerWrap: document.getElementById("yearPickerWrap"),
+  dayLabel: document.getElementById("dayLabel"),
+  prevDayBtn: document.getElementById("prevDayBtn"),
+  nextDayBtn: document.getElementById("nextDayBtn"),
   monthLabel: document.getElementById("monthLabel"),
   prevMonthBtn: document.getElementById("prevMonthBtn"),
   nextMonthBtn: document.getElementById("nextMonthBtn"),
   yearLabel: document.getElementById("yearLabel"),
   prevYearBtn: document.getElementById("prevYearBtn"),
   nextYearBtn: document.getElementById("nextYearBtn"),
+  // Daily view
+  dailyTodayBtn: document.getElementById("dailyTodayBtn"),
+  dailyYesterdayBtn: document.getElementById("dailyYesterdayBtn"),
+  dailyDateInput: document.getElementById("dailyDateInput"),
+  dailyQuickAddBtn: document.getElementById("dailyQuickAddBtn"),
+  exportDailyCsvBtn: document.getElementById("exportDailyCsvBtn"),
+  dailyReplyBanner: document.getElementById("dailyReplyBanner"),
+  dKpiIncome: document.getElementById("dKpiIncome"),
+  dKpiIncomeSub: document.getElementById("dKpiIncomeSub"),
+  dKpiExpense: document.getElementById("dKpiExpense"),
+  dKpiExpenseSub: document.getElementById("dKpiExpenseSub"),
+  dKpiNet: document.getElementById("dKpiNet"),
+  dKpiNetSub: document.getElementById("dKpiNetSub"),
+  dKpiCount: document.getElementById("dKpiCount"),
+  dKpiDateSub: document.getElementById("dKpiDateSub"),
+  dailyDonutChart: document.getElementById("dailyDonutChart"),
+  dailyCatList: document.getElementById("dailyCatList"),
+  dailyBankGrid: document.getElementById("dailyBankGrid"),
+  dailyTableTitle: document.getElementById("dailyTableTitle"),
+  dailyTableMeta: document.getElementById("dailyTableMeta"),
+  dailyTxTableBody: document.getElementById("dailyTxTableBody"),
+  backToMonthBtn: document.getElementById("backToMonthBtn"),
+  // Monthly view
   lineQuickForm: document.getElementById("lineQuickForm"),
   lineQuickInput: document.getElementById("lineQuickInput"),
   botReplyBanner: document.getElementById("botReplyBanner"),
@@ -208,6 +241,21 @@ function getTodayBangkok() {
   return `${bkk.getFullYear()}-${String(bkk.getMonth() + 1).padStart(2, "0")}-${String(bkk.getDate()).padStart(2, "0")}`;
 }
 
+function shiftDate(dateStr, deltaDays) {
+  const [y, m, day] = dateStr.split("-").map(Number);
+  const d = new Date(y, m - 1, day + deltaDays);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function formatThaiDate(dateStr, full = false) {
+  const [y, m, day] = dateStr.split("-").map(Number);
+  const d = new Date(y, m - 1, day);
+  const dow = THAI_WEEKDAYS_SHORT[d.getDay()];
+  const beYear = y + 543;
+  const monthText = full ? THAI_MONTHS[m - 1] : THAI_MONTHS_SHORT[m - 1];
+  return `${dow} ${day} ${monthText} ${beYear}`;
+}
+
 function shiftMonth(monthStr, delta) {
   const [y, m] = monthStr.split("-").map(Number);
   const d = new Date(y, m - 1 + delta, 1);
@@ -256,19 +304,41 @@ function apiUrl(path) {
 function showPrivateGate(message = "") {
   if (message) els.privateGateMsg.textContent = message;
   els.privateGate.classList.remove("hidden");
+  els.dailyMain.classList.add("hidden");
   els.dashboardMain.classList.add("hidden");
   els.yearlyMain.classList.add("hidden");
 }
 
 function syncActiveViewVisibility() {
   els.privateGate.classList.add("hidden");
+  const isDaily = state.view === "daily";
+  const isMonthly = state.view === "monthly";
   const isYearly = state.view === "yearly";
-  els.dashboardMain.classList.toggle("hidden", isYearly);
+
+  els.dailyMain.classList.toggle("hidden", !isDaily);
+  els.dashboardMain.classList.toggle("hidden", !isMonthly);
   els.yearlyMain.classList.toggle("hidden", !isYearly);
-  els.monthPickerWrap.classList.toggle("hidden", isYearly);
+
+  els.dayPickerWrap.classList.toggle("hidden", !isDaily);
+  els.monthPickerWrap.classList.toggle("hidden", !isMonthly);
   els.yearPickerWrap.classList.toggle("hidden", !isYearly);
-  els.viewMonthlyBtn.classList.toggle("active", !isYearly);
+
+  els.viewDailyBtn.classList.toggle("active", isDaily);
+  els.viewDailyBtn.setAttribute("aria-selected", String(isDaily));
+  els.viewMonthlyBtn.classList.toggle("active", isMonthly);
+  els.viewMonthlyBtn.setAttribute("aria-selected", String(isMonthly));
   els.viewYearlyBtn.classList.toggle("active", isYearly);
+  els.viewYearlyBtn.setAttribute("aria-selected", String(isYearly));
+}
+
+function openDailyView(dateStr) {
+  if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    state.date = dateStr;
+    state.month = dateStr.slice(0, 7);
+    state.year = dateStr.slice(0, 4);
+  }
+  state.view = "daily";
+  refreshAll();
 }
 
 async function apiFetch(path, options = {}) {
@@ -315,11 +385,24 @@ async function loadMyProfile() {
 }
 
 async function refreshAll() {
+  els.dayLabel.textContent = formatThaiDate(state.date);
+  els.dailyDateInput.value = state.date;
   els.monthLabel.textContent = formatThaiMonth(state.month);
   els.yearLabel.textContent = `ปี พ.ศ. ${Number(state.year) + 543}`;
   try {
     await loadMyProfile();
     syncActiveViewVisibility();
+
+    if (state.view === "daily") {
+      const [daily, settings] = await Promise.all([
+        apiFetch(`/api/daily?date=${encodeURIComponent(state.date)}`),
+        apiFetch("/api/settings"),
+      ]);
+      state.daily = daily;
+      state.settings = settings || defaultSettings();
+      renderDailyView();
+      return;
+    }
 
     if (state.view === "yearly") {
       const [yearly, settings] = await Promise.all([
@@ -420,7 +503,7 @@ function renderBudgetProgress() {
     .join("");
 }
 
-function renderSvgBarChart(containerEl, series) {
+function renderSvgBarChart(containerEl, series, onBarClick = null) {
   if (!series.length) {
     containerEl.innerHTML = `<div class="empty-state">ยังไม่มีข้อมูลสำหรับแสดงกราฟ</div>`;
     return;
@@ -449,6 +532,7 @@ function renderSvgBarChart(containerEl, series) {
   const step = plotW / series.length;
   const barW = Math.min(18, Math.max(6, step * 0.28));
   const gap = 3;
+  const clickableCls = onBarClick ? " clickable" : "";
 
   let barsSvg = "";
   series.forEach((d, idx) => {
@@ -457,12 +541,13 @@ function renderSvgBarChart(containerEl, series) {
     const expH = (d.expense / niceMax) * plotH;
     const incY = pad.top + plotH - incH;
     const expY = pad.top + plotH - expH;
+    const tipSuffix = onBarClick ? " (แตะเพื่อดูรายละเอียด)" : "";
 
     barsSvg += `
-      <g class="bar-group" data-tip="${escapeHtml(`${d.title} | รับ +${formatBaht(d.income)} ฿ | จ่าย -${formatBaht(d.expense)} ฿`)}">
+      <g class="bar-group${clickableCls}" data-bar-idx="${idx}" data-tip="${escapeHtml(`${d.title} | รับ +${formatBaht(d.income)} ฿ | จ่าย -${formatBaht(d.expense)} ฿${tipSuffix}`)}">
         <rect x="${cx - barW - gap / 2}" y="${incY}" width="${barW}" height="${Math.max(incH, d.income > 0 ? 2 : 0)}" rx="3" fill="#0d8a5f" />
         <rect x="${cx + gap / 2}" y="${expY}" width="${barW}" height="${Math.max(expH, d.expense > 0 ? 2 : 0)}" rx="3" fill="#d6453a" />
-        <rect x="${cx - step / 2}" y="${pad.top}" width="${step}" height="${plotH}" fill="transparent" />
+        <rect x="${cx - step / 2}" y="${pad.top}" width="${step}" height="${plotH + 22}" fill="transparent" />
         <text x="${cx}" y="${height - 12}" text-anchor="middle" fill="#5c6a66" font-size="11">${escapeHtml(d.label)}</text>
       </g>
     `;
@@ -470,6 +555,18 @@ function renderSvgBarChart(containerEl, series) {
 
   containerEl.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="กราฟแท่งรายรับและรายจ่าย">${gridSvg}${barsSvg}</svg>`;
   bindTooltips(containerEl);
+
+  if (onBarClick) {
+    containerEl.querySelectorAll(".bar-group[data-bar-idx]").forEach((group) => {
+      group.addEventListener("click", () => {
+        const idx = Number(group.dataset.barIdx);
+        if (!Number.isNaN(idx) && series[idx]) {
+          els.chartTooltip.classList.add("hidden");
+          onBarClick(series[idx]);
+        }
+      });
+    });
+  }
 }
 
 function renderBarChart() {
@@ -477,14 +574,21 @@ function renderBarChart() {
   if (!s) return;
   const isDaily = state.chartMode === "daily";
   els.barChartSubtitle.textContent = isDaily
-    ? `แสดงยอดรายรับและรายจ่ายแยกตามวัน (${formatThaiMonth(state.month)})`
-    : "แนวโน้มรายรับ-รายจ่ายย้อนหลัง 6 เดือน";
+    ? `แสดงยอดรายรับและรายจ่ายแยกตามวัน (${formatThaiMonth(state.month)}) · แตะแท่งวันเพื่อดูรายละเอียดประจำวัน`
+    : "แนวโน้มรายรับ-รายจ่ายย้อนหลัง 6 เดือน · แตะแท่งเดือนเพื่อสลับดูเดือนนั้น";
 
   const series = isDaily
-    ? (s.by_day || []).map((d) => ({ label: String(d.day), title: `วันที่ ${d.date}`, income: d.income, expense: d.expense }))
-    : (s.by_month || []).map((m) => ({ label: formatThaiMonth(m.month, true), title: formatThaiMonth(m.month), income: m.income, expense: m.expense }));
+    ? (s.by_day || []).map((d) => ({ label: String(d.day), title: `วันที่ ${d.date}`, date: d.date, income: d.income, expense: d.expense }))
+    : (s.by_month || []).map((m) => ({ label: formatThaiMonth(m.month, true), title: formatThaiMonth(m.month), month: m.month, income: m.income, expense: m.expense }));
 
-  renderSvgBarChart(els.barChartContainer, series);
+  renderSvgBarChart(els.barChartContainer, series, (datum) => {
+    if (isDaily && datum.date) {
+      openDailyView(datum.date);
+    } else if (!isDaily && datum.month) {
+      state.month = datum.month;
+      refreshAll();
+    }
+  });
 }
 
 function renderSvgDonut(donutEl, listEl, cats, total, activeCat, onSelect) {
@@ -704,7 +808,7 @@ function renderTable() {
       return `
         <tr>
           <td>
-            <div class="date-main">${escapeHtml(tx.tx_date)}</div>
+            <button type="button" class="date-jump-btn" data-jump-date="${escapeHtml(tx.tx_date)}" title="ดูรายละเอียดประจำวันที่ ${escapeHtml(tx.tx_date)}">${escapeHtml(tx.tx_date)}</button>
             <div class="date-time">${escapeHtml(timePart)} น.</div>
           </td>
           <td>
@@ -732,6 +836,10 @@ function renderTable() {
     })
     .join("");
 
+  els.txTableBody.querySelectorAll(".date-jump-btn").forEach((btn) => {
+    btn.addEventListener("click", () => openDailyView(btn.dataset.jumpDate));
+  });
+
   els.txTableBody.querySelectorAll(".edit-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tx = state.transactions.find((t) => t.sk === btn.dataset.editSk);
@@ -741,6 +849,107 @@ function renderTable() {
 
   els.txTableBody.querySelectorAll(".del-btn").forEach((btn) => {
     btn.addEventListener("click", () => handleDelete(btn.dataset.sk));
+  });
+}
+
+/* ---------------- DAILY VIEW RENDERER ---------------- */
+
+function renderDailyView() {
+  const d = state.daily;
+  if (!d) return;
+  const items = d.items || [];
+  const incCount = items.filter((x) => x.type === "income").length;
+  const expCount = items.filter((x) => x.type === "expense").length;
+  const fullDate = formatThaiDate(d.date, true);
+
+  els.dKpiIncome.textContent = `+${formatBaht(d.total_income)} ฿`;
+  els.dKpiIncomeSub.textContent = `${incCount} รายการรับเข้า`;
+
+  els.dKpiExpense.textContent = `-${formatBaht(d.total_expense)} ฿`;
+  els.dKpiExpenseSub.textContent = `${expCount} รายการจ่ายออก`;
+
+  const netSign = d.net_balance > 0 ? "+" : "";
+  els.dKpiNet.textContent = `${netSign}${formatBaht(d.net_balance)} ฿`;
+  els.dKpiNet.className = `kpi-value ${d.net_balance >= 0 ? "text-income" : "text-expense"}`;
+  els.dKpiNetSub.textContent = d.net_balance >= 0 ? "คงเหลือเป็นบวก" : "รายจ่ายมากกว่ารายรับ";
+
+  els.dKpiCount.textContent = `${d.tx_count} รายการ`;
+  els.dKpiDateSub.textContent = fullDate;
+
+  els.dailyTableTitle.textContent = `รายการประจำวัน (${fullDate})`;
+  els.dailyTableMeta.textContent = items.length
+    ? `ทั้งหมด ${items.length} รายการ · รับ +${formatBaht(d.total_income)} ฿ · จ่าย -${formatBaht(d.total_expense)} ฿`
+    : `ยังไม่มีรายการบันทึกในวันที่ ${fullDate}`;
+
+  renderSvgDonut(
+    els.dailyDonutChart,
+    els.dailyCatList,
+    d.expense_categories || [],
+    d.total_expense || 0,
+    "",
+    null
+  );
+
+  renderBankCards(els.dailyBankGrid, d.expense_by_bank || [], "", null);
+
+  if (!items.length) {
+    els.dailyTxTableBody.innerHTML = `
+      <tr>
+        <td colspan="7" class="empty-state">
+          ยังไม่มีรายการในวันที่ ${escapeHtml(fullDate)} — กดปุ่ม <strong>+ เพิ่มรายการวันนี้</strong> ด้านบน หรือส่งข้อความ/สลิปใน LINE ได้เลยครับ
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  els.dailyTxTableBody.innerHTML = items
+    .map((tx) => {
+      const isInc = tx.type === "income";
+      const timePart = (tx.created_at || "").slice(11, 16) || "--:--";
+      const bankName = (tx.bank || "").trim();
+      const bankCell = bankName
+        ? `<span class="bank-pill"><span class="bank-dot" style="background:${getBankColor(bankName)}"></span>${escapeHtml(bankName)}</span>`
+        : `<span style="color:var(--text-soft)">—</span>`;
+      return `
+        <tr>
+          <td>
+            <div class="date-main">${escapeHtml(timePart)} น.</div>
+          </td>
+          <td>
+            <div class="desc-main">${escapeHtml(tx.description)}</div>
+            ${tx.raw_text ? `<div class="desc-raw">${escapeHtml(tx.raw_text)}</div>` : ""}
+          </td>
+          <td>${bankCell}</td>
+          <td><span class="badge badge-cat">${escapeHtml(tx.category)}</span></td>
+          <td>
+            <span class="badge ${isInc ? "badge-income" : "badge-expense"}">
+              ${isInc ? "รายรับ" : "รายจ่าย"}
+            </span>
+          </td>
+          <td class="col-amount ${isInc ? "text-income" : "text-expense"}">
+            ${isInc ? "+" : "-"}${formatBaht(tx.amount, 2)}
+          </td>
+          <td class="col-action">
+            <div class="action-group">
+              <button type="button" class="edit-btn" data-daily-edit-sk="${escapeHtml(tx.sk)}" title="แก้ไขรายการ">แก้</button>
+              <button type="button" class="del-btn" data-daily-del-sk="${escapeHtml(tx.sk)}" title="ลบรายการ">ลบ</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  els.dailyTxTableBody.querySelectorAll("[data-daily-edit-sk]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tx = items.find((t) => t.sk === btn.dataset.dailyEditSk);
+      if (tx) openEditModal(tx);
+    });
+  });
+
+  els.dailyTxTableBody.querySelectorAll("[data-daily-del-sk]").forEach((btn) => {
+    btn.addEventListener("click", () => handleDelete(btn.dataset.dailyDelSk));
   });
 }
 
@@ -762,10 +971,17 @@ function renderYearlyView() {
   const series = (y.months || []).map((m) => ({
     label: THAI_MONTHS_SHORT[Number(m.month.slice(5, 7)) - 1],
     title: formatThaiMonth(m.month),
+    month: m.month,
     income: m.income,
     expense: m.expense,
   }));
-  renderSvgBarChart(els.yearlyBarChart, series);
+  renderSvgBarChart(els.yearlyBarChart, series, (datum) => {
+    if (datum.month) {
+      state.month = datum.month;
+      state.view = "monthly";
+      refreshAll();
+    }
+  });
 
   renderSvgDonut(
     els.yearlyDonutChart,
@@ -820,9 +1036,12 @@ function bindTooltips(container) {
 }
 
 function showBotBanner(message, isError = false) {
-  els.botReplyBanner.textContent = message;
-  els.botReplyBanner.classList.toggle("reply-error", isError);
-  els.botReplyBanner.classList.remove("hidden");
+  const targets = [els.botReplyBanner, els.dailyReplyBanner].filter(Boolean);
+  for (const el of targets) {
+    el.textContent = message;
+    el.classList.toggle("reply-error", isError);
+    el.classList.remove("hidden");
+  }
 }
 
 async function handleLineQuickSubmit(e) {
@@ -876,12 +1095,17 @@ function syncAddCategories(selectedValue = "") {
   if (selectedValue) els.addCategory.value = selectedValue;
 }
 
-function openAddModal() {
+function openAddModal(defaultDate = null) {
   els.editSkInput.value = "";
   els.addModalTitle.textContent = "เพิ่มรายการใหม่";
   els.saveTxSubmitBtn.textContent = "บันทึกรายการ";
   els.addType.value = "expense";
-  els.addDate.value = getTodayBangkok();
+  els.addDate.value =
+    typeof defaultDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(defaultDate)
+      ? defaultDate
+      : state.view === "daily"
+      ? state.date
+      : getTodayBangkok();
   els.addDesc.value = "";
   els.addBank.value = "";
   els.addAmount.value = "";
@@ -939,7 +1163,11 @@ async function handleManualAddOrEdit(e) {
       body: JSON.stringify(payload),
     });
     closeAddModal();
-    if (res.transaction?.month && state.view === "monthly") {
+    if (res.transaction?.tx_date && state.view === "daily") {
+      state.date = res.transaction.tx_date;
+      state.month = res.transaction.month;
+      state.year = res.transaction.tx_date.slice(0, 4);
+    } else if (res.transaction?.month && state.view === "monthly") {
       state.month = res.transaction.month;
     }
     showBotBanner(
@@ -1093,9 +1321,11 @@ function closeSettingsModal() {
   els.settingsModal.classList.add("hidden");
 }
 
-function handleExportCsv(yearly = false) {
+function handleExportCsv(mode = state.view) {
   const params = new URLSearchParams();
-  if (yearly) {
+  if (mode === "daily") {
+    params.set("date", state.date);
+  } else if (mode === "yearly") {
     params.set("year", state.year);
   } else {
     params.set("month", state.month);
@@ -1109,6 +1339,10 @@ function handleExportCsv(yearly = false) {
 /* ---------------- INIT EVENTS ---------------- */
 
 function initEvents() {
+  els.viewDailyBtn.addEventListener("click", () => {
+    state.view = "daily";
+    refreshAll();
+  });
   els.viewMonthlyBtn.addEventListener("click", () => {
     state.view = "monthly";
     refreshAll();
@@ -1116,6 +1350,30 @@ function initEvents() {
   els.viewYearlyBtn.addEventListener("click", () => {
     state.view = "yearly";
     state.year = state.month.slice(0, 4);
+    refreshAll();
+  });
+
+  els.prevDayBtn.addEventListener("click", () => {
+    openDailyView(shiftDate(state.date, -1));
+  });
+  els.nextDayBtn.addEventListener("click", () => {
+    openDailyView(shiftDate(state.date, 1));
+  });
+  els.dailyTodayBtn.addEventListener("click", () => {
+    openDailyView(getTodayBangkok());
+  });
+  els.dailyYesterdayBtn.addEventListener("click", () => {
+    openDailyView(shiftDate(getTodayBangkok(), -1));
+  });
+  els.dailyDateInput.addEventListener("change", () => {
+    if (els.dailyDateInput.value) {
+      openDailyView(els.dailyDateInput.value);
+    }
+  });
+  els.dailyQuickAddBtn.addEventListener("click", () => openAddModal(state.date));
+  els.backToMonthBtn.addEventListener("click", () => {
+    state.month = state.date.slice(0, 7);
+    state.view = "monthly";
     refreshAll();
   });
 
@@ -1193,11 +1451,12 @@ function initEvents() {
     renderTable();
   });
 
-  els.exportCsvBtn.addEventListener("click", () => handleExportCsv(state.view === "yearly"));
-  els.exportYearlyCsvBtn.addEventListener("click", () => handleExportCsv(true));
+  els.exportCsvBtn.addEventListener("click", () => handleExportCsv(state.view));
+  els.exportDailyCsvBtn.addEventListener("click", () => handleExportCsv("daily"));
+  els.exportYearlyCsvBtn.addEventListener("click", () => handleExportCsv("yearly"));
 
   // Add / Edit modal
-  els.openAddModalBtn.addEventListener("click", openAddModal);
+  els.openAddModalBtn.addEventListener("click", () => openAddModal());
   els.closeAddModalBtn.addEventListener("click", closeAddModal);
   els.cancelAddBtn.addEventListener("click", closeAddModal);
   els.addType.addEventListener("change", () => syncAddCategories());
@@ -1274,6 +1533,16 @@ function initEvents() {
   if (urlParams.get("sig")) {
     state.sig = urlParams.get("sig");
     localStorage.setItem("expense_ledger_sig", state.sig);
+  }
+  const initialDate = urlParams.get("date");
+  if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
+    state.date = initialDate;
+    state.month = initialDate.slice(0, 7);
+    state.year = initialDate.slice(0, 4);
+  }
+  const initialView = urlParams.get("view");
+  if (initialView === "daily" || initialView === "monthly" || initialView === "yearly") {
+    state.view = initialView;
   }
 }
 

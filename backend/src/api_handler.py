@@ -9,9 +9,10 @@ Endpoints:
   - POST   /api/transactions                 (manual entry OR single/multi-line LINE syntax)
   - PUT    /api/transactions                 (edit existing transaction by sk)
   - DELETE /api/transactions?sk=...
+  - GET    /api/daily?date=YYYY-MM-DD        (daily KPIs, breakdowns & itemized transactions)
   - GET    /api/summary?month=YYYY-MM        (KPIs, charts, bank breakdown, budget_status)
   - GET    /api/yearly?year=YYYY             (12-month yearly summary)
-  - GET    /api/export?month=YYYY-MM|year=YYYY (UTF-8 BOM CSV for Excel)
+  - GET    /api/export?date=YYYY-MM-DD|month=YYYY-MM|year=YYYY (UTF-8 BOM CSV for Excel)
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import json
 import logging
 import os
 import re
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import unquote
@@ -30,6 +32,7 @@ from config import get_setting, get_signing_secret, verify_ledger_signature
 from db import (
     _previous_months,
     compute_budget_status,
+    compute_daily_summary,
     compute_summary,
     compute_yearly_summary,
     get_repository,
@@ -38,6 +41,7 @@ from db import (
 from webhook_handler import process_text_message
 
 logger = logging.getLogger(__name__)
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 YEAR_RE = re.compile(r"^\d{4}$")
 
@@ -127,6 +131,20 @@ def _resolve_authorized_ledger(
             {"error": "Invalid ledger signature", "code": "LEDGER_SIG_REQUIRED", "reason": "sig_mismatch"},
         )
     return ledger_id or os.environ.get("DEFAULT_LEDGER_ID", "default"), None
+
+
+def _resolve_date(query: dict[str, Any]) -> str:
+    raw = (query.get("date") or "").strip()
+    if DATE_RE.match(raw):
+        yr = int(raw[:4])
+        if yr >= 2400:
+            raw = f"{yr - 543}{raw[4:]}"
+        try:
+            datetime.strptime(raw, "%Y-%m-%d")
+            return raw
+        except ValueError:
+            pass
+    return now_bangkok().strftime("%Y-%m-%d")
 
 
 def _resolve_month(query: dict[str, Any]) -> str:
@@ -348,6 +366,14 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             return _json_response(404, {"error": "Transaction not found"})
         return _json_response(200, {"deleted": deleted})
 
+    # GET /api/daily?date=YYYY-MM-DD
+    if method == "GET" and path.endswith("/api/daily"):
+        date_str = _resolve_date(query)
+        day_items = repo.list_by_prefix(ledger_id, date_str)
+        daily = compute_daily_summary(day_items, date_str)
+        daily["ledger"] = ledger_id
+        return _json_response(200, daily)
+
     # GET /api/summary
     if method == "GET" and path.endswith("/api/summary"):
         month = _resolve_month(query)
@@ -369,10 +395,15 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         yearly["ledger"] = ledger_id
         return _json_response(200, yearly)
 
-    # GET /api/export (supports month=YYYY-MM OR year=YYYY)
+    # GET /api/export (supports date=YYYY-MM-DD, month=YYYY-MM, OR year=YYYY)
     if method == "GET" and path.endswith("/api/export"):
+        raw_date = (query.get("date") or "").strip()
         raw_year = (query.get("year") or "").strip()
-        if raw_year and YEAR_RE.match(raw_year):
+        if raw_date and DATE_RE.match(raw_date):
+            date_str = _resolve_date(query)
+            items = repo.list_by_prefix(ledger_id, date_str)
+            filename = f"expenses-day-{date_str}.csv"
+        elif raw_year and YEAR_RE.match(raw_year):
             year = _resolve_year(query)
             items = repo.list_range(ledger_id, f"{year}-01", f"{year}-12")
             filename = f"expenses-year-{year}.csv"

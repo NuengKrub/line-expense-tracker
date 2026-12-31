@@ -454,6 +454,22 @@ def compute_yearly_summary(year_items: list[dict[str, Any]], year: str) -> dict[
     }
 
 
+def compute_daily_summary(day_items: list[dict[str, Any]], date_str: str) -> dict[str, Any]:
+    """Compute itemized daily details, totals, category breakdown, and bank breakdown."""
+    summary = compute_summary(day_items, day_items, date_str[:7])
+    # Sort daily timeline chronologically (earliest to latest or keep latest first; keep latest first for consistency)
+    return {
+        "date": date_str,
+        "total_income": summary["total_income"],
+        "total_expense": summary["total_expense"],
+        "net_balance": summary["net_balance"],
+        "tx_count": len(day_items),
+        "expense_categories": summary["expense_categories"],
+        "expense_by_bank": summary["expense_by_bank"],
+        "items": day_items,
+    }
+
+
 class DynamoDBRepository:
     """Production repository backed by Amazon DynamoDB."""
 
