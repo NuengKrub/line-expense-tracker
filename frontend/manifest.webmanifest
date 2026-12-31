@@ -1,0 +1,26 @@
+{
+  "name": "บันทึกการเงิน · N-save",
+  "short_name": "N-save",
+  "description": "บันทึกรายรับ-รายจ่ายส่วนตัวผ่าน LINE + AWS พร้อมตารางและกราฟ",
+  "lang": "th",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#0f4c5c",
+  "background_color": "#f6f7f5",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

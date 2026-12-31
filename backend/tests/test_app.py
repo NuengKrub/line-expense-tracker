@@ -19,6 +19,7 @@ import api_handler  # noqa: E402
 import db  # noqa: E402
 import line_client  # noqa: E402
 import parser  # noqa: E402
+import scheduler_handler  # noqa: E402
 import webhook_handler  # noqa: E402
 
 
@@ -761,6 +762,84 @@ class TestNewFeaturesPack(unittest.TestCase):
         )
         self.assertEqual(line_yest["command"], "summary_day")
         self.assertIn("รายละเอียดประจำวัน", line_yest["reply"])
+
+    def test_scheduled_summaries_and_notification_toggles(self) -> None:
+        uid1 = "U11111111111111111111"
+        uid2 = "U22222222222222222222"
+
+        # Add transactions for uid1 on 2026-12-31 and a non-LINE local ledger ("default")
+        self.repo.add_transaction(
+            ledger_id=uid1,
+            tx_type="income",
+            category="เงินเดือนและรายได้",
+            description="เงินเดือน",
+            amount=40000,
+            user_name="NuEngKruB",
+            created_at="2026-12-31T08:00:00+07:00",
+        )
+        self.repo.add_transaction(
+            ledger_id=uid1,
+            tx_type="expense",
+            category="เครื่องดื่มและขนม",
+            bank="กสิกรไทย (KBANK)",
+            description="กาแฟ",
+            amount=85,
+            user_name="NuEngKruB",
+            created_at="2026-12-31T10:30:00+07:00",
+        )
+        self.repo.add_transaction(
+            ledger_id="default",
+            tx_type="expense",
+            category="อาหาร",
+            description="ค่าข้าว",
+            amount=60,
+            created_at="2026-12-31T12:00:00+07:00",
+        )
+        # uid2 has a transaction but disables daily push via LINE command
+        self.repo.add_transaction(
+            ledger_id=uid2,
+            tx_type="expense",
+            category="อาหาร",
+            description="ก๋วยเตี๋ยว",
+            amount=55,
+            user_name="UserTwo",
+            created_at="2026-12-31T12:15:00+07:00",
+        )
+
+        off_res = webhook_handler.process_text_message(
+            text="แจ้งเตือน รายวัน ปิด", ledger_id=uid2, require_prefix=False
+        )
+        self.assertEqual(off_res["command"], "notifications")
+        self.assertFalse(off_res["notifications"]["daily_summary"])
+        self.assertTrue(off_res["notifications"]["monthly_summary"])
+
+        # Dry-run daily scheduled summary for 2026-12-31
+        daily_res = scheduler_handler.lambda_handler(
+            {"mode": "daily", "date": "2026-12-31", "dry_run": True}, None
+        )
+        self.assertEqual(daily_res["pushed_count"], 1)
+        self.assertEqual(daily_res["pushed"][0]["ledger_id"], uid1)
+        self.assertIn("กาแฟ", daily_res["pushed"][0]["preview"])
+        self.assertIn("view=daily&date=2026-12-31", daily_res["pushed"][0]["preview"])
+        skip_reasons = {s["ledger_id"]: s["reason"] for s in daily_res["skipped"]}
+        self.assertEqual(skip_reasons["default"], "non_line_ledger")
+        self.assertEqual(skip_reasons[uid2], "daily_disabled")
+
+        # Dry-run monthly scheduled summary for 2026-12 (both uid1 and uid2 have monthly enabled)
+        monthly_res = scheduler_handler.lambda_handler(
+            {"mode": "monthly", "month": "2026-12", "dry_run": True}, None
+        )
+        self.assertEqual(monthly_res["pushed_count"], 2)
+        previews = {p["ledger_id"]: p["preview"] for p in monthly_res["pushed"]}
+        self.assertIn("ธันวาคม 2569", previews[uid1])
+        self.assertIn("กสิกรไทย (KBANK)", previews[uid1])
+
+        # Re-enable all via LINE command and verify persistence
+        on_res = webhook_handler.process_text_message(
+            text="แจ้งเตือน เปิด", ledger_id=uid2, require_prefix=False
+        )
+        self.assertTrue(on_res["notifications"]["daily_summary"])
+        self.assertTrue(on_res["notifications"]["monthly_summary"])
 
 
 if __name__ == "__main__":

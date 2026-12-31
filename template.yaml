@@ -157,6 +157,43 @@ Resources:
             Path: /api/{proxy+}
             Method: ANY
 
+  ScheduledSummaryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/src/
+      Handler: scheduler_handler.lambda_handler
+      Environment:
+        Variables:
+          LINE_CHANNEL_SECRET: !Ref LineChannelSecret
+          LINE_CHANNEL_ACCESS_TOKEN: !Ref LineChannelAccessToken
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TransactionsTable
+        - Statement:
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+              - ssm:GetParameters
+              - ssm:GetParametersByPath
+            Resource:
+              - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}"
+              - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/*"
+      Events:
+        DailySummarySchedule:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 14 * * ? *)
+            Input: '{"mode": "daily"}'
+            Description: Send daily LINE expense summary at 21:00 Bangkok (14:00 UTC)
+            Enabled: true
+        MonthlySummarySchedule:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 2 1 * ? *)
+            Input: '{"mode": "monthly"}'
+            Description: Send monthly LINE expense recap on the 1st at 09:00 Bangkok (02:00 UTC)
+            Enabled: true
+
   FrontendBucket:
     Type: AWS::S3::Bucket
     Properties:

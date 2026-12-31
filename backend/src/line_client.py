@@ -18,6 +18,7 @@ import urllib.request
 from typing import Any
 
 LINE_REPLY_ENDPOINT = "https://api.line.me/v2/bot/message/reply"
+LINE_PUSH_ENDPOINT = "https://api.line.me/v2/bot/message/push"
 LINE_API_BASE = "https://api.line.me/v2/bot"
 LINE_DATA_API_BASE = "https://api-data.line.me/v2/bot"
 MAX_IMAGE_BYTES = 8 * 1024 * 1024  # 8 MB safety cap
@@ -156,6 +157,48 @@ def reply_text(
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"LINE reply failed ({exc.code}): {err_body}") from exc
+
+
+def push_text(
+    to: str,
+    text: str,
+    channel_access_token: str,
+    *,
+    quick_reply_items: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Send a proactive push message (used by scheduled daily/monthly summaries)."""
+    if not to or not channel_access_token:
+        return {"skipped": True}
+
+    message_obj: dict[str, Any] = {"type": "text", "text": text[:4900]}
+    if quick_reply_items:
+        message_obj["quickReply"] = {"items": quick_reply_items[:13]}
+
+    payload = json.dumps(
+        {
+            "to": to,
+            "messages": [message_obj],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    request = urllib.request.Request(
+        LINE_PUSH_ENDPOINT,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": f"Bearer {channel_access_token}",
+        },
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=10) as resp:
+            raw = resp.read().decode("utf-8")
+            return {"status": resp.status, "body": raw}
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"LINE push failed ({exc.code}): {err_body}") from exc
 
 
 def get_message_content(message_id: str, channel_access_token: str) -> tuple[bytes, str]:

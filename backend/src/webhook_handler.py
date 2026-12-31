@@ -148,6 +148,7 @@ def _format_help(dashboard_url: str, *, is_group: bool) -> str:
         f"• {p}สรุป — ยอดเดือนนี้",
         f"• {p}สรุปธนาคาร — ยอดแยกตามธนาคาร",
         f"• {p}สรุปปี — ยอดรวมทั้งปี",
+        f"• {p}แจ้งเตือน — ดู/เปิด-ปิดสรุปอัตโนมัติ (21:00 น.)",
         f"• {p}ลบล่าสุด — ยกเลิกรายการล่าสุด",
         f"• {p}เปิดกราฟ — เปิดเว็บตาราง/กราฟ ({dashboard_url})",
     ]
@@ -562,6 +563,51 @@ def process_text_message(
             return {
                 "action": "command",
                 "command": "summary_month",
+                "reply": "\n".join(lines),
+                "dashboard_url": dashboard_url,
+            }
+
+        if parsed.command == "notifications":
+            arg = parsed.argument.strip().lower()
+            notif = dict(settings.get("notifications") or {"daily_summary": True, "monthly_summary": True})
+            changed = False
+
+            is_on = any(w in arg for w in ("เปิด", "on", "enable", "true", "1"))
+            arg_without_open = arg.replace("เปิด", "")
+            is_off = any(w in arg_without_open for w in ("ปิด", "off", "disable", "false", "0"))
+            only_daily = any(w in arg for w in ("รายวัน", "วัน", "daily"))
+            only_monthly = any(w in arg for w in ("รายเดือน", "เดือน", "monthly"))
+
+            if is_on or is_off:
+                new_val = True if is_on and not is_off else False
+                if only_daily and not only_monthly:
+                    notif["daily_summary"] = new_val
+                elif only_monthly and not only_daily:
+                    notif["monthly_summary"] = new_val
+                else:
+                    notif["daily_summary"] = new_val
+                    notif["monthly_summary"] = new_val
+                settings["notifications"] = notif
+                settings = repo.save_user_settings(ledger_id, settings)
+                notif = settings["notifications"]
+                changed = True
+
+            d_state = "✅ เปิด (21:00 น. เฉพาะวันที่มีรายการ)" if notif.get("daily_summary", True) else "🔕 ปิด"
+            m_state = "✅ เปิด (วันที่ 1 เวลา 09:00 น.)" if notif.get("monthly_summary", True) else "🔕 ปิด"
+            header = f"🔔 อัปเดตการแจ้งเตือนอัตโนมัติแล้ว{owner_tag}" if changed else f"🔔 สถานะการแจ้งเตือนอัตโนมัติ{owner_tag}"
+            lines = [
+                header,
+                f"• สรุปประจำวัน: {d_state}",
+                f"• สรุปปิดยอดเดือน: {m_state}",
+                "",
+                "วิธีเปลี่ยนตั้งค่า:",
+                "• พิมพ์ 'แจ้งเตือน เปิด' หรือ 'แจ้งเตือน ปิด'",
+                "• พิมพ์ 'แจ้งเตือน รายวัน ปิด' หรือ 'แจ้งเตือน รายเดือน ปิด'",
+            ]
+            return {
+                "action": "command",
+                "command": "notifications",
+                "notifications": notif,
                 "reply": "\n".join(lines),
                 "dashboard_url": dashboard_url,
             }

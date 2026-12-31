@@ -47,4 +47,6 @@ else
 fi
 
 ./scripts/deploy_frontend.sh "$STACK_NAME" "$REGION"
+echo "Ensuring LINE Rich Menu is active ..."
+python3 scripts/setup_rich_menu.py "$STACK_NAME" "$REGION" || echo "Warning: Rich Menu setup skipped"
 echo "=== All done! ==="

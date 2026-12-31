@@ -2,13 +2,21 @@
 <html lang="th">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>บันทึกการเงิน · nuengkrub.com — ตารางและกราฟรายรับ-รายจ่าย</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>บันทึกการเงิน · N-save — ตารางและกราฟรายรับ-รายจ่าย</title>
   <meta name="description" content="แดชบอร์ดสรุปรายรับ-รายจ่ายจาก LINE Bot พร้อมตารางรายการ กราฟเปรียบเทียบรายวัน-รายเดือน-รายปี งบประมาณ และแยกตามธนาคาร" />
+  <meta name="theme-color" content="#0f4c5c" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="N-save" />
+  <link rel="manifest" href="manifest.webmanifest?v=20261231e" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261231d" />
+  <link rel="stylesheet" href="styles.css?v=20261231e" />
 </head>
 <body>
   <header class="topbar">
@@ -479,13 +487,14 @@
   <div id="prefsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="prefsModalTitle">
     <div class="modal-panel modal-panel-lg card">
       <div class="modal-header">
-        <h2 id="prefsModalTitle" class="card-title">ตั้งค่างบประมาณ &amp; หมวดหมู่คำศัพท์</h2>
+        <h2 id="prefsModalTitle" class="card-title">ตั้งค่างบประมาณ · หมวดหมู่ · แจ้งเตือน</h2>
         <button id="closePrefsBtn" class="icon-btn" type="button" aria-label="ปิดหน้าต่าง">✕</button>
       </div>
 
       <div class="segmented prefs-tabs" role="tablist">
         <button id="tabBudgetsBtn" class="seg-btn active" type="button" role="tab">🎯 งบประมาณ</button>
         <button id="tabRulesBtn" class="seg-btn" type="button" role="tab">🏷️ หมวดหมู่ &amp; คำศัพท์</button>
+        <button id="tabNotifBtn" class="seg-btn" type="button" role="tab">🔔 แจ้งเตือน LINE</button>
       </div>
 
       <!-- Tab 1: Budgets -->
@@ -537,6 +546,27 @@
         </div>
       </div>
 
+      <!-- Tab 3: Scheduled LINE Push Notifications -->
+      <div id="prefsNotifPane" class="prefs-pane hidden">
+        <label class="toggle-card">
+          <span class="toggle-card-info">
+            <span class="toggle-card-title">🌙 สรุปประจำวันอัตโนมัติ (21:00 น.)</span>
+            <span class="toggle-card-desc">บอท N-save ส่งรายการและยอดรวมของวันนี้เข้า LINE ทุก 21:00 น. (ส่งเฉพาะวันที่มีรายการ)</span>
+          </span>
+          <input id="notifDailyCheckbox" type="checkbox" class="toggle-switch" checked />
+        </label>
+
+        <label class="toggle-card">
+          <span class="toggle-card-info">
+            <span class="toggle-card-title">📆 สรุปปิดยอดประจำเดือน (วันที่ 1 · 09:00 น.)</span>
+            <span class="toggle-card-desc">ส่งสรุปยอดเดือนที่ผ่านมา อัตราการออม หมวดจ่ายสูงสุด และยอดแยกตามธนาคาร</span>
+          </span>
+          <input id="notifMonthlyCheckbox" type="checkbox" class="toggle-switch" checked />
+        </label>
+
+        <p class="helper-text">💡 คุณยังสามารถพิมพ์ <strong>แจ้งเตือน เปิด</strong> หรือ <strong>แจ้งเตือน ปิด</strong> ในแชท LINE ได้ตลอดเวลาครับ</p>
+      </div>
+
       <div class="modal-actions">
         <button id="cancelPrefsBtn" type="button" class="btn btn-secondary">ปิด</button>
         <button id="savePrefsBtn" type="button" class="btn btn-primary">บันทึกการตั้งค่าทั้งหมด</button>
@@ -548,7 +578,7 @@
   <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
     <div class="modal-panel card">
       <div class="modal-header">
-        <h2 id="settingsModalTitle" class="card-title">ตั้งค่าการเชื่อมต่อ AWS &amp; PIN</h2>
+        <h2 id="settingsModalTitle" class="card-title">ตั้งค่าการเชื่อมต่อ · PIN · แอปมือถือ</h2>
         <button id="closeSettingsBtn" class="icon-btn" type="button" aria-label="ปิดหน้าต่าง">✕</button>
       </div>
       <form id="settingsForm" class="modal-form">
@@ -560,6 +590,12 @@
           <span>Dashboard PIN (ถ้าตั้งค่าไว้ใน AWS Lambda)</span>
           <input id="pinInput" type="password" class="text-input" placeholder="ใส่รหัส PIN ส่วนตัว" />
         </label>
+        <div class="pwa-install-box">
+          <p><strong>📱 ติดตั้งเป็นแอปบนหน้าจอโฮม (iPhone / iPad)</strong><br />
+          1. กดคัดลอกลิงก์ส่วนตัวด้านล่าง แล้วนำไปเปิดใน <strong>Safari</strong><br />
+          2. กดปุ่มแชร์ (สี่เหลี่ยมมีลูกศรชี้ขึ้น) → เลือก <strong>“เพิ่มไปยังหน้าจอโฮม”</strong></p>
+          <button id="copyPersonalLinkBtn" type="button" class="btn btn-secondary">📋 คัดลอกลิงก์ส่วนตัวสำหรับ Safari</button>
+        </div>
         <p id="settingsStatus" class="helper-text"></p>
         <div class="modal-actions">
           <button id="cancelSettingsBtn" type="button" class="btn btn-secondary">ปิด</button>
@@ -572,6 +608,6 @@
   <!-- Hover Tooltip for Charts -->
   <div id="chartTooltip" class="chart-tooltip hidden" role="tooltip"></div>
 
-  <script src="app.js?v=20261231d"></script>
+  <script src="app.js?v=20261231e"></script>
 </body>
 </html>

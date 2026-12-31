@@ -61,6 +61,11 @@ COMMAND_MAP: dict[str, str] = {
     "วิธีใช้": "help",
     "ช่วยเหลือ": "help",
     "help": "help",
+    "แจ้งเตือน": "notifications",
+    "ตั้งแจ้งเตือน": "notifications",
+    "การแจ้งเตือน": "notifications",
+    "notify": "notifications",
+    "notifications": "notifications",
 }
 
 # Canonical Thai bank names mapped from common aliases / codes / app names

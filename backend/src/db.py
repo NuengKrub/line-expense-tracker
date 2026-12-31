@@ -48,11 +48,15 @@ def default_user_settings() -> dict[str, Any]:
         },
         "custom_categories": [],
         "custom_rules": [],
+        "notifications": {
+            "daily_summary": True,
+            "monthly_summary": True,
+        },
     }
 
 
 def sanitize_user_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
-    """Validate and normalize per-user budgets, custom categories, and keyword rules."""
+    """Validate and normalize per-user budgets, custom categories, rules, and notifications."""
     base = default_user_settings()
     if not isinstance(raw, dict):
         return base
@@ -99,6 +103,18 @@ def sanitize_user_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
             seen_kw.add(kw.lower())
             clean_rules.append({"keyword": kw, "category": cat, "type": tx_type})
 
+    raw_notif = raw.get("notifications") if isinstance(raw.get("notifications"), dict) else {}
+    daily_summary = (
+        bool(raw_notif["daily_summary"])
+        if "daily_summary" in raw_notif
+        else True
+    )
+    monthly_summary = (
+        bool(raw_notif["monthly_summary"])
+        if "monthly_summary" in raw_notif
+        else True
+    )
+
     return {
         "budgets": {
             "monthly_total": monthly_total,
@@ -106,6 +122,10 @@ def sanitize_user_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         },
         "custom_categories": clean_categories[:50],
         "custom_rules": clean_rules[:100],
+        "notifications": {
+            "daily_summary": daily_summary,
+            "monthly_summary": monthly_summary,
+        },
     }
 
 

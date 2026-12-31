@@ -65,6 +65,7 @@ function defaultSettings() {
     budgets: { monthly_total: 0, categories: {} },
     custom_categories: [],
     custom_rules: [],
+    notifications: { daily_summary: true, monthly_summary: true },
   };
 }
 
@@ -199,8 +200,12 @@ const els = {
   savePrefsBtn: document.getElementById("savePrefsBtn"),
   tabBudgetsBtn: document.getElementById("tabBudgetsBtn"),
   tabRulesBtn: document.getElementById("tabRulesBtn"),
+  tabNotifBtn: document.getElementById("tabNotifBtn"),
   prefsBudgetsPane: document.getElementById("prefsBudgetsPane"),
   prefsRulesPane: document.getElementById("prefsRulesPane"),
+  prefsNotifPane: document.getElementById("prefsNotifPane"),
+  notifDailyCheckbox: document.getElementById("notifDailyCheckbox"),
+  notifMonthlyCheckbox: document.getElementById("notifMonthlyCheckbox"),
   monthlyBudgetInput: document.getElementById("monthlyBudgetInput"),
   newCatBudgetSelect: document.getElementById("newCatBudgetSelect"),
   newCatBudgetAmount: document.getElementById("newCatBudgetAmount"),
@@ -223,6 +228,7 @@ const els = {
   settingsForm: document.getElementById("settingsForm"),
   apiBaseInput: document.getElementById("apiBaseInput"),
   pinInput: document.getElementById("pinInput"),
+  copyPersonalLinkBtn: document.getElementById("copyPersonalLinkBtn"),
   settingsStatus: document.getElementById("settingsStatus"),
   chartTooltip: document.getElementById("chartTooltip"),
 };
@@ -1188,10 +1194,14 @@ async function handleManualAddOrEdit(e) {
 
 function switchPrefsTab(tab) {
   const isBudgets = tab === "budgets";
+  const isRules = tab === "rules";
+  const isNotif = tab === "notif";
   els.tabBudgetsBtn.classList.toggle("active", isBudgets);
-  els.tabRulesBtn.classList.toggle("active", !isBudgets);
+  els.tabRulesBtn.classList.toggle("active", isRules);
+  els.tabNotifBtn.classList.toggle("active", isNotif);
   els.prefsBudgetsPane.classList.toggle("hidden", !isBudgets);
-  els.prefsRulesPane.classList.toggle("hidden", isBudgets);
+  els.prefsRulesPane.classList.toggle("hidden", !isRules);
+  els.prefsNotifPane.classList.toggle("hidden", !isNotif);
 }
 
 function syncPrefsDropdowns() {
@@ -1209,6 +1219,9 @@ function syncPrefsDropdowns() {
 function renderPrefsModalContent() {
   const d = state.draftSettings;
   els.monthlyBudgetInput.value = d.budgets.monthly_total > 0 ? d.budgets.monthly_total : "";
+  const notif = d.notifications || { daily_summary: true, monthly_summary: true };
+  els.notifDailyCheckbox.checked = notif.daily_summary !== false;
+  els.notifMonthlyCheckbox.checked = notif.monthly_summary !== false;
   syncPrefsDropdowns();
 
   // Category budgets list
@@ -1280,6 +1293,9 @@ function renderPrefsModalContent() {
 
 function openPrefsModal(initialTab = "budgets") {
   state.draftSettings = JSON.parse(JSON.stringify(state.settings || defaultSettings()));
+  if (!state.draftSettings.notifications) {
+    state.draftSettings.notifications = { daily_summary: true, monthly_summary: true };
+  }
   switchPrefsTab(initialTab);
   renderPrefsModalContent();
   els.prefsModal.classList.remove("hidden");
@@ -1292,6 +1308,10 @@ function closePrefsModal() {
 async function handleSavePrefs() {
   const totalVal = Number(els.monthlyBudgetInput.value || 0);
   state.draftSettings.budgets.monthly_total = totalVal > 0 ? totalVal : 0;
+  state.draftSettings.notifications = {
+    daily_summary: Boolean(els.notifDailyCheckbox.checked),
+    monthly_summary: Boolean(els.notifMonthlyCheckbox.checked),
+  };
   try {
     const saved = await apiFetch("/api/settings", {
       method: "PUT",
@@ -1299,7 +1319,7 @@ async function handleSavePrefs() {
     });
     state.settings = saved;
     closePrefsModal();
-    showBotBanner("✅ บันทึกงบประมาณและกฎหมวดหมู่เรียบร้อย (LINE บอทเริ่มใช้ทันทีครับ!)", false);
+    showBotBanner("✅ บันทึกงบประมาณ กฎหมวดหมู่ และการแจ้งเตือนเรียบร้อยแล้วครับ!", false);
     await refreshAll();
   } catch (err) {
     if (err.message !== "Unauthorized" && err.message !== "Forbidden") {
@@ -1470,6 +1490,7 @@ function initEvents() {
   els.savePrefsBtn.addEventListener("click", handleSavePrefs);
   els.tabBudgetsBtn.addEventListener("click", () => switchPrefsTab("budgets"));
   els.tabRulesBtn.addEventListener("click", () => switchPrefsTab("rules"));
+  els.tabNotifBtn.addEventListener("click", () => switchPrefsTab("notif"));
   els.newRuleType.addEventListener("change", syncPrefsDropdowns);
 
   els.addCatBudgetBtn.addEventListener("click", () => {
@@ -1510,6 +1531,19 @@ function initEvents() {
   els.openSettingsBtn.addEventListener("click", () => openSettingsModal());
   els.closeSettingsBtn.addEventListener("click", closeSettingsModal);
   els.cancelSettingsBtn.addEventListener("click", closeSettingsModal);
+  els.copyPersonalLinkBtn.addEventListener("click", async () => {
+    const base = window.location.origin + window.location.pathname;
+    const params = new URLSearchParams();
+    if (state.ledger) params.set("ledger", state.ledger);
+    if (state.sig) params.set("sig", state.sig);
+    const personalUrl = params.toString() ? `${base}?${params.toString()}` : base;
+    try {
+      await navigator.clipboard.writeText(personalUrl);
+      els.settingsStatus.textContent = "✅ คัดลอกลิงก์ส่วนตัวแล้ว นำไปวางใน Safari แล้วกด 'เพิ่มไปยังหน้าจอโฮม' ได้เลยครับ";
+    } catch {
+      window.prompt("คัดลอกลิงก์ส่วนตัวนี้ไปเปิดใน Safari:", personalUrl);
+    }
+  });
   els.settingsForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     state.apiBase = els.apiBaseInput.value.trim();
@@ -1544,6 +1578,12 @@ function initEvents() {
   if (initialView === "daily" || initialView === "monthly" || initialView === "yearly") {
     state.view = initialView;
   }
+}
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch(() => undefined);
+  });
 }
 
 initEvents();
