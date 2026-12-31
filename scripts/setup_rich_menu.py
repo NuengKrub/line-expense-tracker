@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -63,10 +64,38 @@ def _get_token(stack_name: str, region: str) -> str:
     env_tok = (os.environ.get("LINE_CHANNEL_ACCESS_TOKEN") or "").strip()
     if env_tok:
         return env_tok
+
+    param_name = f"/{stack_name}/LINE_CHANNEL_ACCESS_TOKEN"
+
+    # Prefer AWS CLI (always preinstalled in AWS CloudShell even when boto3 is not in python3)
+    try:
+        out = subprocess.check_output(
+            [
+                "aws",
+                "ssm",
+                "get-parameter",
+                "--name",
+                param_name,
+                "--with-decryption",
+                "--region",
+                region,
+                "--query",
+                "Parameter.Value",
+                "--output",
+                "text",
+            ],
+            stderr=subprocess.PIPE,
+            text=True,
+        ).strip()
+        if out and out != "None":
+            return out
+    except Exception:
+        pass
+
+    # Fallback to boto3 if available
     import boto3  # type: ignore[import-untyped]
 
     ssm = boto3.client("ssm", region_name=region)
-    param_name = f"/{stack_name}/LINE_CHANNEL_ACCESS_TOKEN"
     resp = ssm.get_parameter(Name=param_name, WithDecryption=True)
     return str(resp["Parameter"]["Value"]).strip()
 
@@ -80,8 +109,10 @@ def _line_request(
     content_type: str = "application/json; charset=utf-8",
 ) -> tuple[int, str]:
     headers = {"Authorization": f"Bearer {token}"}
-    if body is not None:
+    if body:
         headers["Content-Type"] = content_type
+    elif body is not None:
+        headers["Content-Length"] = "0"
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
