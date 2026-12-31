@@ -20,6 +20,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 _CACHE_TTL_SECONDS = 300.0
+_MISSING_RETRY_COOLDOWN = 10.0
 _ssm_cache: dict[str, str] = {}
 _ssm_cache_loaded_at: float = 0.0
 _ssm_client_override: Any = None
@@ -39,23 +40,29 @@ def set_ssm_client(client: Any) -> None:
     clear_cache()
 
 
-def _load_ssm_parameters(prefix: str) -> dict[str, str]:
+def _get_ssm_client() -> Any:
+    if _ssm_client_override is not None:
+        return _ssm_client_override
+    import boto3  # type: ignore[import-untyped]
+
+    return boto3.client("ssm")
+
+
+def _load_ssm_parameters(prefix: str, *, force_refresh: bool = False) -> dict[str, str]:
     global _ssm_cache, _ssm_cache_loaded_at
 
     now = time.monotonic()
-    if _ssm_cache_loaded_at > 0 and (now - _ssm_cache_loaded_at) < _CACHE_TTL_SECONDS:
-        return _ssm_cache
+    elapsed = now - _ssm_cache_loaded_at
+    if _ssm_cache_loaded_at > 0:
+        if not force_refresh and elapsed < _CACHE_TTL_SECONDS:
+            return _ssm_cache
+        if force_refresh and elapsed < _MISSING_RETRY_COOLDOWN:
+            return _ssm_cache
 
-    normalized_prefix = "/" + prefix.strip("/")
+    normalized_prefix = "/" + prefix.strip("/") + "/"
     loaded: dict[str, str] = {}
     try:
-        if _ssm_client_override is not None:
-            client = _ssm_client_override
-        else:
-            import boto3  # type: ignore[import-untyped]
-
-            client = boto3.client("ssm")
-
+        client = _get_ssm_client()
         next_token: str | None = None
         while True:
             kwargs: dict[str, Any] = {
@@ -81,11 +88,27 @@ def _load_ssm_parameters(prefix: str) -> dict[str, str]:
         _ssm_cache = loaded
         _ssm_cache_loaded_at = now
     except Exception as exc:
-        logger.warning("SSM Parameter Store load skipped (%s): %s", normalized_prefix, exc)
-        # Keep any previously cached values; avoid hammering SSM on repeated failures
+        logger.warning("SSM GetParametersByPath failed (%s): %s", normalized_prefix, exc)
         _ssm_cache_loaded_at = now
 
     return _ssm_cache
+
+
+def _get_single_ssm_param(prefix: str, key: str) -> str:
+    """Direct GetParameter fallback for a single key if path listing did not include it."""
+    param_name = "/" + prefix.strip("/") + "/" + key
+    try:
+        client = _get_ssm_client()
+        if not hasattr(client, "get_parameter"):
+            return ""
+        resp = client.get_parameter(Name=param_name, WithDecryption=True)
+        val = str((resp.get("Parameter") or {}).get("Value") or "").strip()
+        if val:
+            _ssm_cache[key] = val
+        return val
+    except Exception as exc:
+        logger.warning("SSM GetParameter fallback failed (%s): %s", param_name, exc)
+        return ""
 
 
 def get_setting(key: str, default: str = "") -> str:
@@ -100,6 +123,17 @@ def get_setting(key: str, default: str = "") -> str:
         ssm_val = params.get(key, "").strip()
         if ssm_val:
             return ssm_val
+
+        # Key missing from cache (e.g. newly added GEMINI_API_KEY): retry once after cooldown
+        params = _load_ssm_parameters(prefix, force_refresh=True)
+        ssm_val = params.get(key, "").strip()
+        if ssm_val:
+            return ssm_val
+
+        # Final fallback to direct GetParameter for this exact key
+        direct_val = _get_single_ssm_param(prefix, key)
+        if direct_val:
+            return direct_val
 
     return default
 
