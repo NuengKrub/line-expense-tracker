@@ -59,8 +59,9 @@ function getBankColor(bankName) {
 }
 
 const state = {
-  ledger: "",
-  ledgers: [],
+  ledger: localStorage.getItem("expense_ledger_id") || "",
+  sig: localStorage.getItem("expense_ledger_sig") || "",
+  ownerName: "",
   month: getCurrentMonthBangkok(),
   chartMode: "daily", // "daily" | "monthly"
   filterType: "",
@@ -74,7 +75,10 @@ const state = {
 };
 
 const els = {
-  ledgerSelect: document.getElementById("ledgerSelect"),
+  ownerBadge: document.getElementById("ownerBadge"),
+  privateGate: document.getElementById("privateGate"),
+  privateGateMsg: document.getElementById("privateGateMsg"),
+  dashboardMain: document.getElementById("dashboardMain"),
   monthLabel: document.getElementById("monthLabel"),
   prevMonthBtn: document.getElementById("prevMonthBtn"),
   nextMonthBtn: document.getElementById("nextMonthBtn"),
@@ -178,10 +182,29 @@ function apiUrl(path) {
   return `${base}${path}`;
 }
 
+function showPrivateGate(message = "") {
+  if (message) {
+    els.privateGateMsg.textContent = message;
+  }
+  els.privateGate.classList.remove("hidden");
+  els.dashboardMain.classList.add("hidden");
+}
+
+function hidePrivateGate() {
+  els.privateGate.classList.add("hidden");
+  els.dashboardMain.classList.remove("hidden");
+}
+
 async function apiFetch(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (state.pin) {
     headers["X-Api-Key"] = state.pin;
+  }
+  if (state.ledger) {
+    headers["X-Ledger-Id"] = state.ledger;
+  }
+  if (state.sig) {
+    headers["X-Ledger-Sig"] = state.sig;
   }
   if (options.body && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
@@ -192,6 +215,11 @@ async function apiFetch(path, options = {}) {
     openSettingsModal("ต้องใส่ Dashboard PIN ที่ถูกต้องเพื่อเข้าถึงข้อมูล");
     throw new Error("Unauthorized");
   }
+  if (res.status === 403) {
+    const err = await res.json().catch(() => ({}));
+    showPrivateGate(err.error || "");
+    throw new Error("Forbidden");
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || `HTTP ${res.status}`);
@@ -199,49 +227,21 @@ async function apiFetch(path, options = {}) {
   return res.json();
 }
 
-function renderLedgerSelect() {
-  const items = [...state.ledgers];
-  if (!items.some((x) => x.ledger_id === "default")) {
-    items.push({ ledger_id: "default", display_name: "สมุดหลัก (เว็บ)" });
-  }
-  if (state.ledger && !items.some((x) => x.ledger_id === state.ledger)) {
-    items.unshift({ ledger_id: state.ledger, display_name: `ผู้ใช้ ${state.ledger.slice(-6)}` });
-  }
-
-  els.ledgerSelect.innerHTML = items
-    .map(
-      (l) =>
-        `<option value="${escapeHtml(l.ledger_id)}">👤 ${escapeHtml(l.display_name || l.ledger_id)}</option>`
-    )
-    .join("");
-  els.ledgerSelect.value = state.ledger || items[0].ledger_id;
-}
-
-async function loadLedgers() {
-  try {
-    const resp = await apiFetch("/api/ledgers");
-    state.ledgers = resp.ledgers || [];
-    if (!state.ledger) {
-      // Auto-select most recently active LINE user ledger if available
-      state.ledger = state.ledgers[0]?.ledger_id || "default";
-    }
-    renderLedgerSelect();
-  } catch (err) {
-    if (!state.ledger) state.ledger = "default";
-    renderLedgerSelect();
-    if (err.message === "Unauthorized") throw err;
-  }
+async function loadMyProfile() {
+  const profile = await apiFetch("/api/me");
+  state.ownerName = profile.display_name || "สมุดส่วนตัว";
+  els.ownerBadge.textContent = `👤 ${state.ownerName}`;
 }
 
 async function refreshAll() {
   els.monthLabel.textContent = formatThaiMonth(state.month);
   try {
-    await loadLedgers();
-    const ledgerParam = encodeURIComponent(state.ledger || "default");
+    await loadMyProfile();
+    hidePrivateGate();
     const monthParam = encodeURIComponent(state.month);
     const [summary, txResp] = await Promise.all([
-      apiFetch(`/api/summary?ledger=${ledgerParam}&month=${monthParam}`),
-      apiFetch(`/api/transactions?ledger=${ledgerParam}&month=${monthParam}`),
+      apiFetch(`/api/summary?month=${monthParam}`),
+      apiFetch(`/api/transactions?month=${monthParam}`),
     ]);
     state.summary = summary;
     state.transactions = txResp.items || [];
@@ -253,7 +253,7 @@ async function refreshAll() {
     populateCategoryFilter();
     renderTable();
   } catch (err) {
-    if (err.message !== "Unauthorized") {
+    if (err.message !== "Unauthorized" && err.message !== "Forbidden") {
       showBotBanner(`ไม่สามารถโหลดข้อมูลได้: ${err.message}`, true);
     }
   }
@@ -721,19 +721,14 @@ async function handleManualAdd(e) {
 }
 
 function handleExportCsv() {
-  const ledgerParam = encodeURIComponent(state.ledger || "default");
-  const tokenParam = state.pin ? `&token=${encodeURIComponent(state.pin)}` : "";
-  window.location.href = apiUrl(`/api/export?ledger=${ledgerParam}&month=${encodeURIComponent(state.month)}${tokenParam}`);
+  const params = new URLSearchParams({ month: state.month });
+  if (state.ledger) params.set("ledger", state.ledger);
+  if (state.sig) params.set("sig", state.sig);
+  if (state.pin) params.set("token", state.pin);
+  window.location.href = apiUrl(`/api/export?${params.toString()}`);
 }
 
 function initEvents() {
-  els.ledgerSelect.addEventListener("change", () => {
-    state.ledger = els.ledgerSelect.value;
-    state.filterCategory = "";
-    state.filterBank = "";
-    refreshAll();
-  });
-
   els.prevMonthBtn.addEventListener("click", () => {
     state.month = shiftMonth(state.month, -1);
     refreshAll();
@@ -820,14 +815,27 @@ function initEvents() {
     await refreshAll();
   });
 
-  // Read optional ?token= and ?ledger= from URL (e.g. from LINE bot link)
+  // Capture personal signed credentials (?ledger=...&sig=...) from LINE bot link
   const urlParams = new URLSearchParams(window.location.search);
+  let urlHadCreds = false;
   if (urlParams.get("token")) {
     state.pin = urlParams.get("token");
     localStorage.setItem("expense_dashboard_pin", state.pin);
+    urlHadCreds = true;
   }
   if (urlParams.get("ledger")) {
     state.ledger = urlParams.get("ledger");
+    localStorage.setItem("expense_ledger_id", state.ledger);
+    urlHadCreds = true;
+  }
+  if (urlParams.get("sig")) {
+    state.sig = urlParams.get("sig");
+    localStorage.setItem("expense_ledger_sig", state.sig);
+    urlHadCreds = true;
+  }
+  // Remove sensitive query params from address bar once stored locally
+  if (urlHadCreds && window.history && window.history.replaceState) {
+    window.history.replaceState({}, document.title, window.location.pathname);
   }
 }
 

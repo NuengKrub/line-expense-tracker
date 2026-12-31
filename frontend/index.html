@@ -22,9 +22,7 @@
       </div>
 
       <div class="topbar-controls">
-        <select id="ledgerSelect" class="select-input ledger-select" aria-label="เลือกสมุดบัญชีผู้ใช้งาน" title="สลับดูข้อมูลรายบุคคล">
-          <option value="default">สมุดหลัก</option>
-        </select>
+        <span id="ownerBadge" class="owner-badge" title="สมุดบัญชีส่วนตัวของคุณ">👤 สมุดส่วนตัว</span>
 
         <div class="month-picker" role="group" aria-label="เลือกเดือน">
           <button id="prevMonthBtn" class="icon-btn" type="button" title="เดือนก่อนหน้า" aria-label="เดือนก่อนหน้า">‹</button>
@@ -39,7 +37,19 @@
     </div>
   </header>
 
-  <main class="container main-content">
+  <section id="privateGate" class="container private-gate hidden" aria-label="การยืนยันตัวตนส่วนตัว">
+    <div class="card private-gate-card">
+      <div class="private-gate-icon" aria-hidden="true">🔒</div>
+      <h2 class="card-title">ข้อมูลรายรับ-รายจ่ายส่วนตัว</h2>
+      <p id="privateGateMsg" class="private-gate-desc">
+        เพื่อความเป็นส่วนตัว หน้านี้จะแสดงข้อมูลเฉพาะเจ้าของบัญชีเท่านั้น<br />
+        กรุณาเปิดจากปุ่ม <strong>“เปิดตาราง/กราฟ”</strong> หรือพิมพ์ <strong>เปิดกราฟ</strong> ในแชท LINE บอท <strong>N-save</strong> ของคุณครับ
+      </p>
+      <p class="private-gate-hint">เปิดจาก LINE เพียงครั้งเดียว เครื่องนี้จะจำสิทธิ์ส่วนตัวของคุณไว้ให้อัตโนมัติ</p>
+    </div>
+  </section>
+
+  <main id="dashboardMain" class="container main-content">
     <!-- LINE-Style Quick Input Bar -->
     <section class="quick-bar card" aria-label="บันทึกด่วนแบบข้อความ LINE">
       <form id="lineQuickForm" class="quick-form">

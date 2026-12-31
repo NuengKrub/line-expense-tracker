@@ -253,6 +253,18 @@ class DynamoDBRepository:
             }
         )
 
+    def get_ledger(self, ledger_id: str) -> dict[str, str]:
+        resp = self._table.get_item(
+            Key={"pk": LEDGER_META_PK, "sk": f"LEDGER#{ledger_id}"}
+        )
+        item = resp.get("Item") or {}
+        fallback = "สมุดหลัก" if ledger_id == "default" else f"ผู้ใช้ {ledger_id[-6:]}"
+        return {
+            "ledger_id": ledger_id,
+            "display_name": str(item.get("display_name") or fallback),
+            "updated_at": str(item.get("updated_at") or ""),
+        }
+
     def list_ledgers(self) -> list[dict[str, str]]:
         resp = self._table.query(
             KeyConditionExpression=self._key("pk").eq(LEDGER_META_PK)
@@ -479,6 +491,16 @@ class SQLiteRepository:
             (ledger_id, label, ts),
         )
         self._conn.commit()
+
+    def get_ledger(self, ledger_id: str) -> dict[str, str]:
+        row = self._conn.execute(
+            "SELECT ledger_id, display_name, updated_at FROM ledgers WHERE ledger_id = ?",
+            (ledger_id,),
+        ).fetchone()
+        fallback = "สมุดหลัก" if ledger_id == "default" else f"ผู้ใช้ {ledger_id[-6:]}"
+        if not row:
+            return {"ledger_id": ledger_id, "display_name": fallback, "updated_at": ""}
+        return dict(row)
 
     def list_ledgers(self) -> list[dict[str, str]]:
         rows = self._conn.execute(

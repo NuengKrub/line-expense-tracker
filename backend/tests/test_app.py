@@ -173,14 +173,46 @@ class TestWebhookAndApi(unittest.TestCase):
         self.assertEqual(bob_items[0]["description"], "ค่าน้ำชา")
         self.assertEqual(bob_items[0]["amount"], 35.0)
 
-        # Ledger registry returns both users
+        # Multi-user listing endpoint is disabled for privacy (403)
         ledgers_resp = api_handler.lambda_handler(
             {"requestContext": {"http": {"method": "GET", "path": "/api/ledgers"}}},
             None,
         )
-        self.assertEqual(ledgers_resp["statusCode"], 200)
-        ledger_ids = {l["ledger_id"] for l in json.loads(ledgers_resp["body"])["ledgers"]}
-        self.assertEqual(ledger_ids, {"U_ALICE", "U_BOB"})
+        self.assertEqual(ledgers_resp["statusCode"], 403)
+
+        # Unsigned request is blocked (403)
+        unsigned_resp = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "GET", "path": "/api/transactions"}},
+                "queryStringParameters": {"ledger": "U_ALICE", "month": month},
+            },
+            None,
+        )
+        self.assertEqual(unsigned_resp["statusCode"], 403)
+
+        # Alice's signed token can read ONLY Alice's data, NEVER Bob's
+        import config  # noqa: PLC0415
+
+        alice_sig = config.sign_ledger("U_ALICE")
+        alice_me = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "GET", "path": "/api/me"}},
+                "headers": {"X-Ledger-Id": "U_ALICE", "X-Ledger-Sig": alice_sig},
+            },
+            None,
+        )
+        self.assertEqual(alice_me["statusCode"], 200)
+        self.assertEqual(json.loads(alice_me["body"])["ledger_id"], "U_ALICE")
+
+        cross_user_attempt = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "GET", "path": "/api/transactions"}},
+                "headers": {"X-Ledger-Id": "U_BOB", "X-Ledger-Sig": alice_sig},
+                "queryStringParameters": {"month": month},
+            },
+            None,
+        )
+        self.assertEqual(cross_user_attempt["statusCode"], 403)
 
     def test_quick_reply_buttons(self) -> None:
         items = line_client.build_quick_reply_items(

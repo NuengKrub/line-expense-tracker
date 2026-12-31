@@ -10,6 +10,8 @@ DASHBOARD_PIN, DASHBOARD_URL):
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import os
 import time
@@ -100,3 +102,39 @@ def get_setting(key: str, default: str = "") -> str:
             return ssm_val
 
     return default
+
+
+def get_signing_secret() -> str:
+    """Secret key used to sign per-user dashboard URLs (reuses LINE_CHANNEL_SECRET)."""
+    secret = get_setting("LEDGER_SIGNING_SECRET") or get_setting("LINE_CHANNEL_SECRET")
+    if secret:
+        return secret
+    if os.environ.get("USE_SQLITE") == "1":
+        return "local-dev-signing-secret"
+    return ""
+
+
+def sign_ledger(ledger_id: str) -> str:
+    """Create a 32-hex-char (128-bit) HMAC-SHA256 signature binding a ledger_id."""
+    secret = get_signing_secret()
+    cleaned = (ledger_id or "").strip()
+    if not secret or not cleaned:
+        return ""
+    digest = hmac.new(
+        secret.encode("utf-8"),
+        f"ledger:{cleaned}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return digest[:32]
+
+
+def verify_ledger_signature(ledger_id: str, sig: str) -> bool:
+    """Verify that sig matches ledger_id using constant-time comparison."""
+    cleaned_id = (ledger_id or "").strip()
+    cleaned_sig = (sig or "").strip().lower()
+    if not cleaned_id or not cleaned_sig:
+        return False
+    expected = sign_ledger(cleaned_id)
+    if not expected:
+        return False
+    return hmac.compare_digest(expected, cleaned_sig)

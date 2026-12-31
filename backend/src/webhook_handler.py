@@ -23,7 +23,7 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from config import get_setting
+from config import get_setting, sign_ledger
 from db import compute_summary, get_repository, now_bangkok
 from line_client import (
     build_quick_reply_items,
@@ -54,6 +54,9 @@ def _resolve_ledger_id(event_source: dict[str, Any]) -> str:
 def _build_dashboard_link(ledger_id: str) -> str:
     base = get_setting("DASHBOARD_URL", "https://expense.nuengkrub.com").rstrip("/")
     if ledger_id and ledger_id != "default":
+        sig = sign_ledger(ledger_id)
+        if sig:
+            return f"{base}/?ledger={quote(ledger_id)}&sig={sig}"
         return f"{base}/?ledger={quote(ledger_id)}"
     return base
 

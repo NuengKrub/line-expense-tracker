@@ -91,6 +91,8 @@ Resources:
           - Content-Type
           - Authorization
           - X-Api-Key
+          - X-Ledger-Id
+          - X-Ledger-Sig
         AllowMethods:
           - GET
           - POST
