@@ -140,7 +140,7 @@ def get_setting(key: str, default: str = "") -> str:
 
 def get_signing_secret() -> str:
     """Secret key used to sign per-user dashboard URLs (reuses LINE_CHANNEL_SECRET)."""
-    secret = get_setting("LEDGER_SIGNING_SECRET") or get_setting("LINE_CHANNEL_SECRET")
+    secret = os.environ.get("LEDGER_SIGNING_SECRET", "").strip() or get_setting("LINE_CHANNEL_SECRET")
     if secret:
         return secret
     if os.environ.get("USE_SQLITE") == "1":

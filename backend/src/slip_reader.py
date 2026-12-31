@@ -24,9 +24,11 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from config import get_setting
 from parser import TxType, classify_category, normalize_bank
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-flash-latest")
 GEMINI_API_TEMPLATE = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 )
@@ -176,8 +178,12 @@ def read_slip_image(
     if not image_bytes or not api_key:
         raise ValueError("Missing image bytes or Gemini API key")
 
-    active_model = (model or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
-    url = GEMINI_API_TEMPLATE.format(model=active_model)
+    primary_model = (model or get_setting("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)).strip()
+    models_to_try = [primary_model]
+    for fb in FALLBACK_GEMINI_MODELS:
+        if fb not in models_to_try:
+            models_to_try.append(fb)
+
     safe_mime = mime_type if mime_type.startswith("image/") else "image/jpeg"
 
     body = {
@@ -199,23 +205,38 @@ def read_slip_image(
             "responseMimeType": "application/json",
         },
     }
+    encoded_body = json.dumps(body, ensure_ascii=False).encode("utf-8")
 
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        method="POST",
-        headers={
-            "Content-Type": "application/json; charset=utf-8",
-            "x-goog-api-key": api_key,
-        },
-    )
+    raw: dict[str, Any] = {}
+    last_error: Exception | None = None
+    for candidate_model in models_to_try:
+        url = GEMINI_API_TEMPLATE.format(model=candidate_model)
+        req = urllib.request.Request(
+            url,
+            data=encoded_body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "x-goog-api-key": api_key,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=18) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+                last_error = None
+                break
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            last_error = RuntimeError(
+                f"Gemini Vision API failed ({exc.code}, model={candidate_model}): {err_body[:300]}"
+            )
+            # Only retry another model when the model ID itself is unavailable (404)
+            if exc.code == 404:
+                continue
+            raise last_error from exc
 
-    try:
-        with urllib.request.urlopen(req, timeout=18) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Gemini Vision API failed ({exc.code}): {err_body[:300]}") from exc
+    if last_error is not None:
+        raise last_error
 
     candidates = raw.get("candidates") or []
     if not candidates:
