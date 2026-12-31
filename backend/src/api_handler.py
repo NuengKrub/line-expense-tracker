@@ -21,6 +21,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import unquote
 
+from config import get_setting
 from db import _previous_months, compute_summary, get_repository, now_bangkok
 from webhook_handler import process_text_message
 
@@ -46,7 +47,7 @@ def _json_response(status_code: int, payload: Any) -> dict[str, Any]:
 
 
 def _check_auth(event: dict[str, Any]) -> bool:
-    expected_pin = os.environ.get("DASHBOARD_PIN", "").strip()
+    expected_pin = get_setting("DASHBOARD_PIN")
     if not expected_pin:
         return True
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
@@ -80,8 +81,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             200,
             {
                 "status": "ok",
-                "auth_required": bool(os.environ.get("DASHBOARD_PIN", "").strip()),
-                "dashboard_url": os.environ.get("DASHBOARD_URL", "https://expense.nuengkrub.com"),
+                "auth_required": bool(get_setting("DASHBOARD_PIN")),
+                "dashboard_url": get_setting("DASHBOARD_URL", "https://expense.nuengkrub.com"),
             },
         )
 

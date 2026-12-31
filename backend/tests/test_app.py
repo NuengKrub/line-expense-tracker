@@ -268,5 +268,72 @@ class TestWebhookAndApi(unittest.TestCase):
         self.assertEqual(del_resp["statusCode"], 200)
 
 
+class _FakeSsmClient:
+    def __init__(self, params: dict[str, str]) -> None:
+        self.params = params
+        self.calls = 0
+
+    def get_parameters_by_path(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.calls += 1
+        prefix = kwargs["Path"].rstrip("/")
+        return {
+            "Parameters": [
+                {"Name": f"{prefix}/{k}", "Value": v} for k, v in self.params.items()
+            ]
+        }
+
+
+class TestSsmConfig(unittest.TestCase):
+    def setUp(self) -> None:
+        import config  # noqa: PLC0415
+
+        self.config = config
+        self.config.set_ssm_client(None)
+        for key in (
+            "SSM_PARAM_PREFIX",
+            "LINE_CHANNEL_SECRET",
+            "LINE_CHANNEL_ACCESS_TOKEN",
+            "DASHBOARD_PIN",
+            "DASHBOARD_URL",
+        ):
+            os.environ.pop(key, None)
+
+    def tearDown(self) -> None:
+        self.config.set_ssm_client(None)
+        for key in (
+            "SSM_PARAM_PREFIX",
+            "LINE_CHANNEL_SECRET",
+            "LINE_CHANNEL_ACCESS_TOKEN",
+            "DASHBOARD_PIN",
+            "DASHBOARD_URL",
+        ):
+            os.environ.pop(key, None)
+
+    def test_ssm_loads_and_caches_with_env_override(self) -> None:
+        fake = _FakeSsmClient(
+            {
+                "LINE_CHANNEL_SECRET": "ssm_secret",
+                "LINE_CHANNEL_ACCESS_TOKEN": "ssm_token",
+                "DASHBOARD_PIN": "9999",
+                "DASHBOARD_URL": "https://d1s3nqtkdxc26n.cloudfront.net",
+            }
+        )
+        self.config.set_ssm_client(fake)
+        os.environ["SSM_PARAM_PREFIX"] = "/line-expense-tracker"
+
+        self.assertEqual(self.config.get_setting("LINE_CHANNEL_SECRET"), "ssm_secret")
+        self.assertEqual(self.config.get_setting("DASHBOARD_PIN"), "9999")
+        self.assertEqual(
+            self.config.get_setting("DASHBOARD_URL"),
+            "https://d1s3nqtkdxc26n.cloudfront.net",
+        )
+        # Cached after first get_parameters_by_path call
+        self.assertEqual(fake.calls, 1)
+
+        # Explicit env var overrides SSM
+        os.environ["DASHBOARD_PIN"] = "2569"
+        self.assertEqual(self.config.get_setting("DASHBOARD_PIN"), "2569")
+
+
 if __name__ == "__main__":
     unittest.main()
