@@ -2,14 +2,17 @@
 
 Features:
   - Per-user ledger isolation (PK = LEDGER#<userId>) so group chat users never mix data
+  - Transaction CRUD including Edit (update_transaction with safe date-change handling)
+  - Per-user settings (SK = SETTINGS#MAIN) for monthly budgets, custom categories & keyword rules
   - Bank tracking (bank field + expense_by_bank / income_by_bank summary aggregations)
+  - Yearly summary aggregation (12-month breakdown, category & bank totals)
   - O(1) duplicate slip prevention via REF#<ref_id> markers (cleaned up on delete/undo)
-  - Lightweight ledger registry (PK = META#LEDGERS) for listing active users without table scans
   - Asia/Bangkok (UTC+7) timestamps so daily/monthly summaries align with Thailand time
 """
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import uuid
@@ -20,6 +23,7 @@ from typing import Any
 
 BANGKOK_TZ = timezone(timedelta(hours=7))
 LEDGER_META_PK = "META#LEDGERS"
+SETTINGS_SK = "SETTINGS#MAIN"
 UNSPECIFIED_BANK_LABEL = "ไม่ระบุธนาคาร"
 
 
@@ -34,6 +38,124 @@ def format_iso_bangkok(dt: datetime | None = None) -> str:
 
 def _to_float(val: Any) -> float:
     return round(float(Decimal(str(val))), 2)
+
+
+def default_user_settings() -> dict[str, Any]:
+    return {
+        "budgets": {
+            "monthly_total": 0.0,
+            "categories": {},
+        },
+        "custom_categories": [],
+        "custom_rules": [],
+    }
+
+
+def sanitize_user_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """Validate and normalize per-user budgets, custom categories, and keyword rules."""
+    base = default_user_settings()
+    if not isinstance(raw, dict):
+        return base
+
+    raw_budgets = raw.get("budgets") if isinstance(raw.get("budgets"), dict) else {}
+    try:
+        monthly_total = max(0.0, round(float(raw_budgets.get("monthly_total") or 0), 2))
+    except (ValueError, TypeError):
+        monthly_total = 0.0
+
+    clean_cat_budgets: dict[str, float] = {}
+    raw_cat_map = raw_budgets.get("categories") if isinstance(raw_budgets.get("categories"), dict) else {}
+    for k, v in raw_cat_map.items():
+        name = str(k or "").strip()[:50]
+        if not name:
+            continue
+        try:
+            amt = round(float(v or 0), 2)
+        except (ValueError, TypeError):
+            continue
+        if amt > 0:
+            clean_cat_budgets[name] = amt
+
+    clean_categories: list[dict[str, str]] = []
+    seen_cats: set[tuple[str, str]] = set()
+    for entry in raw.get("custom_categories") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()[:50]
+        tx_type = "income" if str(entry.get("type") or "").lower() == "income" else "expense"
+        if name and (name, tx_type) not in seen_cats:
+            seen_cats.add((name, tx_type))
+            clean_categories.append({"name": name, "type": tx_type})
+
+    clean_rules: list[dict[str, str]] = []
+    seen_kw: set[str] = set()
+    for entry in raw.get("custom_rules") or []:
+        if not isinstance(entry, dict):
+            continue
+        kw = " ".join(str(entry.get("keyword") or "").strip().split())[:50]
+        cat = str(entry.get("category") or "").strip()[:50]
+        tx_type = "income" if str(entry.get("type") or "").lower() == "income" else "expense"
+        if kw and cat and kw.lower() not in seen_kw:
+            seen_kw.add(kw.lower())
+            clean_rules.append({"keyword": kw, "category": cat, "type": tx_type})
+
+    return {
+        "budgets": {
+            "monthly_total": monthly_total,
+            "categories": clean_cat_budgets,
+        },
+        "custom_categories": clean_categories[:50],
+        "custom_rules": clean_rules[:100],
+    }
+
+
+def compute_budget_status(summary: dict[str, Any], budgets: dict[str, Any] | None) -> dict[str, Any]:
+    """Compute progress %, remaining amount, and alert level for overall and category budgets."""
+    cfg = budgets if isinstance(budgets, dict) else {}
+    monthly_limit = float(cfg.get("monthly_total") or 0)
+    cat_limits: dict[str, float] = cfg.get("categories") if isinstance(cfg.get("categories"), dict) else {}
+
+    def _status(pct: float) -> str:
+        if pct >= 100.0:
+            return "exceeded"
+        if pct >= 80.0:
+            return "warning"
+        return "ok"
+
+    overall = None
+    if monthly_limit > 0:
+        spent = float(summary.get("total_expense") or 0)
+        pct = round((spent / monthly_limit) * 100.0, 1)
+        overall = {
+            "limit": round(monthly_limit, 2),
+            "spent": round(spent, 2),
+            "remaining": round(monthly_limit - spent, 2),
+            "pct": pct,
+            "status": _status(pct),
+        }
+
+    spent_by_cat = {
+        c["category"]: float(c["total"]) for c in (summary.get("expense_categories") or [])
+    }
+    categories = []
+    for cat_name, limit_val in cat_limits.items():
+        limit = float(limit_val or 0)
+        if limit <= 0:
+            continue
+        spent = spent_by_cat.get(cat_name, 0.0)
+        pct = round((spent / limit) * 100.0, 1)
+        categories.append(
+            {
+                "category": cat_name,
+                "limit": round(limit, 2),
+                "spent": round(spent, 2),
+                "remaining": round(limit - spent, 2),
+                "pct": pct,
+                "status": _status(pct),
+            }
+        )
+    categories.sort(key=lambda x: x["pct"], reverse=True)
+    return {"overall": overall, "categories": categories}
 
 
 def _normalize_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -230,6 +352,108 @@ def compute_summary(
     }
 
 
+def compute_yearly_summary(year_items: list[dict[str, Any]], year: str) -> dict[str, Any]:
+    """Compute full 12-month yearly summary, category breakdown, and bank breakdown."""
+    total_income = Decimal("0.00")
+    total_expense = Decimal("0.00")
+
+    expense_cat_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    expense_cat_counts: dict[str, int] = defaultdict(int)
+    expense_bank_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    expense_bank_counts: dict[str, int] = defaultdict(int)
+
+    month_keys = [f"{year}-{m:02d}" for m in range(1, 13)]
+    month_map: dict[str, dict[str, Any]] = {
+        mk: {"income": Decimal("0.00"), "expense": Decimal("0.00"), "count": 0}
+        for mk in month_keys
+    }
+
+    for item in year_items:
+        amt = Decimal(str(item["amount"]))
+        mk = item["month"]
+        bank_label = (item.get("bank") or "").strip() or UNSPECIFIED_BANK_LABEL
+        if mk in month_map:
+            month_map[mk]["count"] += 1
+        if item["type"] == "income":
+            total_income += amt
+            if mk in month_map:
+                month_map[mk]["income"] += amt
+        else:
+            total_expense += amt
+            if mk in month_map:
+                month_map[mk]["expense"] += amt
+            expense_cat_totals[item["category"]] += amt
+            expense_cat_counts[item["category"]] += 1
+            expense_bank_totals[bank_label] += amt
+            expense_bank_counts[bank_label] += 1
+
+    net_balance = total_income - total_expense
+    savings_rate = (
+        float((net_balance / total_income) * Decimal("100")) if total_income > 0 else 0.0
+    )
+
+    months = []
+    active_expense_months = 0
+    for mk in month_keys:
+        inc = month_map[mk]["income"]
+        exp = month_map[mk]["expense"]
+        if exp > 0:
+            active_expense_months += 1
+        months.append(
+            {
+                "month": mk,
+                "income": _to_float(inc),
+                "expense": _to_float(exp),
+                "net": _to_float(inc - exp),
+                "tx_count": month_map[mk]["count"],
+            }
+        )
+
+    avg_monthly_expense = (
+        _to_float(total_expense / Decimal(max(active_expense_months, 1)))
+        if total_expense > 0
+        else 0.0
+    )
+
+    expense_categories = [
+        {
+            "category": cat,
+            "type": "expense",
+            "total": _to_float(total),
+            "count": expense_cat_counts[cat],
+            "pct": round(float((total / total_expense) * Decimal("100")), 1)
+            if total_expense > 0
+            else 0.0,
+        }
+        for cat, total in sorted(expense_cat_totals.items(), key=lambda kv: kv[1], reverse=True)
+    ]
+
+    expense_by_bank = [
+        {
+            "bank": b,
+            "total": _to_float(total),
+            "count": expense_bank_counts[b],
+            "pct": round(float((total / total_expense) * Decimal("100")), 1)
+            if total_expense > 0
+            else 0.0,
+        }
+        for b, total in sorted(expense_bank_totals.items(), key=lambda kv: kv[1], reverse=True)
+    ]
+
+    return {
+        "year": year,
+        "total_income": _to_float(total_income),
+        "total_expense": _to_float(total_expense),
+        "net_balance": _to_float(net_balance),
+        "savings_rate": round(savings_rate, 1),
+        "tx_count": len(year_items),
+        "avg_monthly_expense": avg_monthly_expense,
+        "months": months,
+        "expense_categories": expense_categories,
+        "expense_by_bank": expense_by_bank,
+    }
+
+
 class DynamoDBRepository:
     """Production repository backed by Amazon DynamoDB."""
 
@@ -281,6 +505,31 @@ class DynamoDBRepository:
         ]
         ledgers.sort(key=lambda x: x["updated_at"], reverse=True)
         return ledgers
+
+    def get_user_settings(self, ledger_id: str) -> dict[str, Any]:
+        resp = self._table.get_item(
+            Key={"pk": f"LEDGER#{ledger_id}", "sk": SETTINGS_SK}
+        )
+        item = resp.get("Item")
+        if not item:
+            return default_user_settings()
+        try:
+            parsed = json.loads(str(item.get("settings_json") or "{}"))
+            return sanitize_user_settings(parsed)
+        except json.JSONDecodeError:
+            return default_user_settings()
+
+    def save_user_settings(self, ledger_id: str, settings: dict[str, Any]) -> dict[str, Any]:
+        cleaned = sanitize_user_settings(settings)
+        self._table.put_item(
+            Item={
+                "pk": f"LEDGER#{ledger_id}",
+                "sk": SETTINGS_SK,
+                "settings_json": json.dumps(cleaned, ensure_ascii=False),
+                "updated_at": format_iso_bangkok(),
+            }
+        )
+        return cleaned
 
     def find_by_ref_id(self, ledger_id: str, ref_id: str) -> dict[str, Any] | None:
         cleaned = (ref_id or "").strip()
@@ -361,6 +610,63 @@ class DynamoDBRepository:
             )
         self.upsert_ledger(ledger_id, user_name, ts)
         return _normalize_item(item)
+
+    def update_transaction(
+        self,
+        ledger_id: str,
+        sk: str,
+        *,
+        tx_type: str,
+        category: str,
+        bank: str,
+        description: str,
+        amount: Decimal | float | str,
+        tx_date: str | None = None,
+    ) -> dict[str, Any] | None:
+        pk = f"LEDGER#{ledger_id}"
+        resp = self._table.get_item(Key={"pk": pk, "sk": sk})
+        old = resp.get("Item")
+        if not old:
+            return None
+
+        old_created = str(old["created_at"])
+        new_date = (tx_date or "").strip() or str(old["tx_date"])
+        time_suffix = old_created[10:] if len(old_created) > 10 else "T12:00:00+07:00"
+        new_created = f"{new_date}{time_suffix}"
+        new_sk = f"TX#{new_created}#{old['tx_id']}" if new_date != old["tx_date"] else sk
+        amt_dec = Decimal(str(amount)).quantize(Decimal("0.01"))
+
+        updated = {
+            **old,
+            "pk": pk,
+            "sk": new_sk,
+            "type": tx_type,
+            "category": category,
+            "bank": (bank or "").strip(),
+            "description": description,
+            "amount": amt_dec,
+            "tx_date": new_date,
+            "month": new_date[:7],
+            "created_at": new_created,
+        }
+        self._table.put_item(Item=updated)
+        if new_sk != sk:
+            self._table.delete_item(Key={"pk": pk, "sk": sk})
+
+        clean_ref = str(updated.get("ref_id") or "").strip()
+        if clean_ref:
+            self._table.put_item(
+                Item={
+                    "pk": pk,
+                    "sk": f"REF#{clean_ref}",
+                    "tx_sk": new_sk,
+                    "description": description,
+                    "bank": updated["bank"],
+                    "amount": amt_dec,
+                    "tx_date": new_date,
+                }
+            )
+        return _normalize_item(updated)
 
     def list_by_prefix(self, ledger_id: str, date_prefix: str) -> list[dict[str, Any]]:
         pk = f"LEDGER#{ledger_id}"
@@ -475,6 +781,15 @@ class SQLiteRepository:
             )
             """
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_settings (
+                ledger_id TEXT PRIMARY KEY,
+                settings_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
         self._conn.commit()
 
     def upsert_ledger(self, ledger_id: str, display_name: str = "", updated_at: str | None = None) -> None:
@@ -507,6 +822,30 @@ class SQLiteRepository:
             "SELECT ledger_id, display_name, updated_at FROM ledgers ORDER BY updated_at DESC"
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def get_user_settings(self, ledger_id: str) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT settings_json FROM user_settings WHERE ledger_id = ?",
+            (ledger_id,),
+        ).fetchone()
+        if not row:
+            return default_user_settings()
+        try:
+            return sanitize_user_settings(json.loads(row["settings_json"]))
+        except json.JSONDecodeError:
+            return default_user_settings()
+
+    def save_user_settings(self, ledger_id: str, settings: dict[str, Any]) -> dict[str, Any]:
+        cleaned = sanitize_user_settings(settings)
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO user_settings (ledger_id, settings_json, updated_at)
+            VALUES (?, ?, ?)
+            """,
+            (ledger_id, json.dumps(cleaned, ensure_ascii=False), format_iso_bangkok()),
+        )
+        self._conn.commit()
+        return cleaned
 
     def find_by_ref_id(self, ledger_id: str, ref_id: str) -> dict[str, Any] | None:
         cleaned = (ref_id or "").strip()
@@ -593,6 +932,81 @@ class SQLiteRepository:
                 "created_at": ts,
             }
         )
+
+    def update_transaction(
+        self,
+        ledger_id: str,
+        sk: str,
+        *,
+        tx_type: str,
+        category: str,
+        bank: str,
+        description: str,
+        amount: Decimal | float | str,
+        tx_date: str | None = None,
+    ) -> dict[str, Any] | None:
+        pk = f"LEDGER#{ledger_id}"
+        row = self._conn.execute(
+            "SELECT * FROM transactions WHERE pk = ? AND sk = ?",
+            (pk, sk),
+        ).fetchone()
+        if not row:
+            return None
+        old = dict(row)
+        old_created = old["created_at"]
+        new_date = (tx_date or "").strip() or old["tx_date"]
+        time_suffix = old_created[10:] if len(old_created) > 10 else "T12:00:00+07:00"
+        new_created = f"{new_date}{time_suffix}"
+        new_sk = f"TX#{new_created}#{old['tx_id']}" if new_date != old["tx_date"] else sk
+        amt = _to_float(amount)
+        clean_bank = (bank or "").strip()
+
+        if new_sk != sk:
+            self._conn.execute("DELETE FROM transactions WHERE pk = ? AND sk = ?", (pk, sk))
+            self._conn.execute(
+                """
+                INSERT INTO transactions
+                (pk, sk, tx_id, type, category, bank, ref_id, description, amount, raw_text, tx_date, month, source, user_id, user_name, chat_type, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pk, new_sk, old["tx_id"], tx_type, category, clean_bank, old["ref_id"],
+                    description, amt, old["raw_text"], new_date, new_date[:7], old["source"],
+                    old["user_id"], old["user_name"], old["chat_type"], new_created,
+                ),
+            )
+        else:
+            self._conn.execute(
+                """
+                UPDATE transactions
+                SET type = ?, category = ?, bank = ?, description = ?, amount = ?
+                WHERE pk = ? AND sk = ?
+                """,
+                (tx_type, category, clean_bank, description, amt, pk, sk),
+            )
+
+        if old.get("ref_id"):
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO slip_refs (pk, ref_id, tx_sk, description, bank, amount, tx_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (pk, old["ref_id"], new_sk, description, clean_bank, amt, new_date),
+            )
+        self._conn.commit()
+        updated = {
+            **old,
+            "sk": new_sk,
+            "type": tx_type,
+            "category": category,
+            "bank": clean_bank,
+            "description": description,
+            "amount": amt,
+            "tx_date": new_date,
+            "month": new_date[:7],
+            "created_at": new_created,
+        }
+        return _normalize_item(updated)
 
     def list_by_prefix(self, ledger_id: str, date_prefix: str) -> list[dict[str, Any]]:
         pk = f"LEDGER#{ledger_id}"

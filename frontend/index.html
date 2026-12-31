@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>บันทึกการเงิน · nuengkrub.com — ตารางและกราฟรายรับ-รายจ่าย</title>
-  <meta name="description" content="แดชบอร์ดสรุปรายรับ-รายจ่ายจาก LINE Bot พร้อมตารางรายการ กราฟเปรียบเทียบรายวัน-รายเดือน และสัดส่วนหมวดหมู่" />
+  <meta name="description" content="แดชบอร์ดสรุปรายรับ-รายจ่ายจาก LINE Bot พร้อมตารางรายการ กราฟเปรียบเทียบรายวัน-รายเดือน-รายปี งบประมาณ และแยกตามธนาคาร" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261231b" />
+  <link rel="stylesheet" href="styles.css?v=20261231c" />
 </head>
 <body>
   <header class="topbar">
@@ -24,13 +24,25 @@
       <div class="topbar-controls">
         <span id="ownerBadge" class="owner-badge" title="สมุดบัญชีส่วนตัวของคุณ">👤 สมุดส่วนตัว</span>
 
-        <div class="month-picker" role="group" aria-label="เลือกเดือน">
+        <div class="segmented" role="tablist" aria-label="สลับมุมมองรายเดือนและรายปี">
+          <button id="viewMonthlyBtn" class="seg-btn active" type="button" role="tab" aria-selected="true">รายเดือน</button>
+          <button id="viewYearlyBtn" class="seg-btn" type="button" role="tab" aria-selected="false">รายปี</button>
+        </div>
+
+        <div id="monthPickerWrap" class="month-picker" role="group" aria-label="เลือกเดือน">
           <button id="prevMonthBtn" class="icon-btn" type="button" title="เดือนก่อนหน้า" aria-label="เดือนก่อนหน้า">‹</button>
           <span id="monthLabel" class="month-label">ธันวาคม 2569</span>
           <button id="nextMonthBtn" class="icon-btn" type="button" title="เดือนถัดไป" aria-label="เดือนถัดไป">›</button>
         </div>
 
+        <div id="yearPickerWrap" class="month-picker hidden" role="group" aria-label="เลือกปี">
+          <button id="prevYearBtn" class="icon-btn" type="button" title="ปีก่อนหน้า" aria-label="ปีก่อนหน้า">‹</button>
+          <span id="yearLabel" class="month-label">ปี พ.ศ. 2569</span>
+          <button id="nextYearBtn" class="icon-btn" type="button" title="ปีถัดไป" aria-label="ปีถัดไป">›</button>
+        </div>
+
         <button id="openAddModalBtn" class="btn btn-primary" type="button">+ เพิ่มรายการ</button>
+        <button id="openPrefsBtn" class="btn btn-secondary" type="button">🎯 งบ &amp; หมวดหมู่</button>
         <button id="exportCsvBtn" class="btn btn-secondary" type="button">Export CSV</button>
         <button id="openSettingsBtn" class="icon-btn settings-btn" type="button" title="ตั้งค่าการเชื่อมต่อ / PIN" aria-label="ตั้งค่าการเชื่อมต่อ">⚙</button>
       </div>
@@ -49,31 +61,31 @@
     </div>
   </section>
 
+  <!-- MONTHLY VIEW -->
   <main id="dashboardMain" class="container main-content">
-    <!-- LINE-Style Quick Input Bar -->
+    <!-- LINE-Style Quick Input Bar (supports multi-line!) -->
     <section class="quick-bar card" aria-label="บันทึกด่วนแบบข้อความ LINE">
       <form id="lineQuickForm" class="quick-form">
         <div class="quick-input-wrap">
           <span class="line-tag" aria-hidden="true">LINE</span>
-          <input
+          <textarea
             id="lineQuickInput"
-            type="text"
-            class="quick-input"
-            placeholder="พิมพ์เหมือนในแชทส่วนตัว LINE เช่น ค่าขนม 50, ค่าน้ำชา 35, เงินเดือน 45000 หรือ ลบล่าสุด"
+            rows="1"
+            class="quick-input quick-textarea"
+            placeholder="พิมพ์เหมือนใน LINE (พิมพ์หลายบรรทัดพร้อมกันก็ได้) เช่น ค่าขนม 50, กาแฟ 75 kbank"
             autocomplete="off"
-          />
+          ></textarea>
         </div>
         <button type="submit" class="btn btn-primary">ส่งข้อความ</button>
       </form>
       <div class="quick-chips" aria-label="ตัวอย่างข้อความลัด">
         <span class="chips-label">ลองกดพิมพ์:</span>
-        <button type="button" class="chip" data-sample="ค่าขนม 50">ค่าขนม 50</button>
-        <button type="button" class="chip" data-sample="ค่าน้ำชา 35">ค่าน้ำชา 35</button>
-        <button type="button" class="chip" data-sample="ค่าเตี๋ยว 60">ค่าเตี๋ยว 60</button>
-        <button type="button" class="chip" data-sample="กาแฟ 75">กาแฟ 75</button>
-        <button type="button" class="chip" data-sample="ค่าทางด่วน 50">ค่าทางด่วน 50</button>
-        <button type="button" class="chip" data-sample="ให้เงินลูก 200">ให้เงินลูก 200</button>
-        <button type="button" class="chip chip-income" data-sample="เงินเก็บ 5000">เงินเก็บ 5000</button>
+        <button type="button" class="chip" data-sample="ค่าขนม 50">☕ ค่าขนม 50</button>
+        <button type="button" class="chip" data-sample="กาแฟ 75 kbank">🏦 กาแฟ 75 kbank</button>
+        <button type="button" class="chip" data-sample="ค่าเตี๋ยว 60">🍜 ค่าเตี๋ยว 60</button>
+        <button type="button" class="chip" data-sample="ค่าทางด่วน 50 scb">🚗 ทางด่วน 50 scb</button>
+        <button type="button" class="chip" data-sample="ให้เงินลูก 200">👨‍👩‍👧 ให้เงินลูก 200</button>
+        <button type="button" class="chip chip-income" data-sample="เงินเก็บ 5000">🐷 เงินเก็บ 5000</button>
       </div>
       <div id="botReplyBanner" class="bot-reply hidden" role="status" aria-live="polite"></div>
     </section>
@@ -100,6 +112,18 @@
         <p id="kpiAvgDaily" class="kpi-value">0 ฿</p>
         <p id="kpiTxCount" class="kpi-sub">ทั้งหมด 0 รายการ</p>
       </article>
+    </section>
+
+    <!-- Monthly Budget Progress Card -->
+    <section class="card budget-card" aria-label="งบประมาณประจำเดือน">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">🎯 งบประมาณเดือนนี้</h2>
+          <p class="card-subtitle">เตือนอัตโนมัติใน LINE เมื่อใช้เกิน 80% หรือเกินงบที่ตั้งไว้</p>
+        </div>
+        <button id="editBudgetQuickBtn" class="btn btn-secondary" type="button">ตั้งค่างบประมาณ</button>
+      </div>
+      <div id="budgetProgressWrap" class="budget-grid"></div>
     </section>
 
     <!-- Charts Section -->
@@ -200,7 +224,96 @@
     </section>
   </main>
 
-  <!-- Manual Add Transaction Modal -->
+  <!-- YEARLY OVERVIEW VIEW -->
+  <section id="yearlyMain" class="container main-content hidden" aria-label="สรุปรายรับ-รายจ่ายรายปี">
+    <section class="kpi-grid">
+      <article class="card kpi-card">
+        <p class="kpi-label">รายรับทั้งปี</p>
+        <p id="yKpiIncome" class="kpi-value text-income">0 ฿</p>
+        <p id="yKpiIncomeSub" class="kpi-sub">รวม 12 เดือน</p>
+      </article>
+      <article class="card kpi-card">
+        <p class="kpi-label">รายจ่ายทั้งปี</p>
+        <p id="yKpiExpense" class="kpi-value text-expense">0 ฿</p>
+        <p id="yKpiExpenseSub" class="kpi-sub">รวม 12 เดือน</p>
+      </article>
+      <article class="card kpi-card">
+        <p class="kpi-label">เงินออมสุทธิทั้งปี</p>
+        <p id="yKpiNet" class="kpi-value">0 ฿</p>
+        <p id="yKpiSavings" class="kpi-sub">อัตราการออม 0%</p>
+      </article>
+      <article class="card kpi-card">
+        <p class="kpi-label">เฉลี่ยรายจ่าย / เดือน</p>
+        <p id="yKpiAvgMonth" class="kpi-value">0 ฿</p>
+        <p id="yKpiCount" class="kpi-sub">ทั้งหมด 0 รายการ</p>
+      </article>
+    </section>
+
+    <section class="charts-grid">
+      <article class="card chart-card chart-card-wide">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">กราฟรายรับ-รายจ่าย 12 เดือน</h2>
+            <p class="card-subtitle">คลิกเดือนใดก็ได้ในตารางด้านล่างเพื่อเจาะดูรายละเอียดเดือนนั้น</p>
+          </div>
+        </div>
+        <div class="chart-legend-inline">
+          <span><i class="dot dot-income"></i> รายรับ</span>
+          <span><i class="dot dot-expense"></i> รายจ่าย</span>
+        </div>
+        <div id="yearlyBarChart" class="chart-stage"></div>
+      </article>
+
+      <article class="card chart-card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">หมวดรายจ่ายสูงสุดทั้งปี</h2>
+            <p class="card-subtitle">รวมทุกเดือนในปีที่เลือก</p>
+          </div>
+        </div>
+        <div class="donut-layout">
+          <div id="yearlyDonutChart" class="donut-stage"></div>
+          <ul id="yearlyCatList" class="cat-list"></ul>
+        </div>
+      </article>
+    </section>
+
+    <section class="card bank-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">ยอดรายจ่ายทั้งปีแยกตามธนาคาร</h2>
+          <p class="card-subtitle">รวมทุกรายการตลอดทั้งปี</p>
+        </div>
+      </div>
+      <div id="yearlyBankGrid" class="bank-grid"></div>
+    </section>
+
+    <section class="card table-card">
+      <div class="table-toolbar">
+        <div>
+          <h2 class="card-title">ตารางสรุปรายเดือน (12 เดือน)</h2>
+          <p class="card-subtitle">แตะที่แถวเดือนเพื่อเปิดดูรายการทั้งหมดของเดือนนั้น</p>
+        </div>
+        <button id="exportYearlyCsvBtn" class="btn btn-primary" type="button">Export CSV ทั้งปี</button>
+      </div>
+      <div class="table-wrap">
+        <table class="tx-table">
+          <thead>
+            <tr>
+              <th>เดือน</th>
+              <th class="col-amount">รายรับ (฿)</th>
+              <th class="col-amount">รายจ่าย (฿)</th>
+              <th class="col-amount">คงเหลือสุทธิ (฿)</th>
+              <th class="col-action">จำนวนรายการ</th>
+            </tr>
+          </thead>
+          <tbody id="yearlyMonthTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </section>
+
+  <!-- Add / Edit Transaction Modal -->
   <div id="addModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
     <div class="modal-panel card">
       <div class="modal-header">
@@ -208,6 +321,7 @@
         <button id="closeAddModalBtn" class="icon-btn" type="button" aria-label="ปิดหน้าต่าง">✕</button>
       </div>
       <form id="manualAddForm" class="modal-form">
+        <input id="editSkInput" type="hidden" value="" />
         <div class="field-row">
           <label class="field">
             <span>ประเภท</span>
@@ -257,9 +371,78 @@
 
         <div class="modal-actions">
           <button id="cancelAddBtn" type="button" class="btn btn-secondary">ยกเลิก</button>
-          <button type="submit" class="btn btn-primary">บันทึกรายการ</button>
+          <button id="saveTxSubmitBtn" type="submit" class="btn btn-primary">บันทึกรายการ</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Budgets & Custom Categories / Rules Modal -->
+  <div id="prefsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="prefsModalTitle">
+    <div class="modal-panel modal-panel-lg card">
+      <div class="modal-header">
+        <h2 id="prefsModalTitle" class="card-title">ตั้งค่างบประมาณ &amp; หมวดหมู่คำศัพท์</h2>
+        <button id="closePrefsBtn" class="icon-btn" type="button" aria-label="ปิดหน้าต่าง">✕</button>
+      </div>
+
+      <div class="segmented prefs-tabs" role="tablist">
+        <button id="tabBudgetsBtn" class="seg-btn active" type="button" role="tab">🎯 งบประมาณ</button>
+        <button id="tabRulesBtn" class="seg-btn" type="button" role="tab">🏷️ หมวดหมู่ &amp; คำศัพท์</button>
+      </div>
+
+      <!-- Tab 1: Budgets -->
+      <div id="prefsBudgetsPane" class="prefs-pane">
+        <label class="field">
+          <span>งบรายจ่ายรวมต่อเดือน (บาท — ใส่ 0 เพื่อไม่จำกัด)</span>
+          <input id="monthlyBudgetInput" type="number" min="0" step="100" class="text-input" placeholder="เช่น 20000" />
+        </label>
+
+        <div class="prefs-subblock">
+          <p class="prefs-block-title">งบแยกตามหมวดหมู่</p>
+          <div class="inline-add-row">
+            <select id="newCatBudgetSelect" class="select-input"></select>
+            <input id="newCatBudgetAmount" type="number" min="1" step="50" class="text-input" placeholder="งบ (บาท)" />
+            <button id="addCatBudgetBtn" type="button" class="btn btn-secondary">+ เพิ่ม</button>
+          </div>
+          <ul id="catBudgetConfigList" class="prefs-list"></ul>
+        </div>
+      </div>
+
+      <!-- Tab 2: Custom Categories & Keyword Rules -->
+      <div id="prefsRulesPane" class="prefs-pane hidden">
+        <div class="prefs-subblock">
+          <p class="prefs-block-title">เพิ่มหมวดหมู่ของตัวเอง</p>
+          <div class="inline-add-row">
+            <input id="newCustomCatName" type="text" class="text-input" placeholder="เช่น ของใช้ในบ้าน, สัตว์เลี้ยง" />
+            <select id="newCustomCatType" class="select-input">
+              <option value="expense">รายจ่าย</option>
+              <option value="income">รายรับ</option>
+            </select>
+            <button id="addCustomCatBtn" type="button" class="btn btn-secondary">+ เพิ่ม</button>
+          </div>
+          <ul id="customCatList" class="prefs-list"></ul>
+        </div>
+
+        <div class="prefs-subblock">
+          <p class="prefs-block-title">กฎจับคำศัพท์อัตโนมัติ (LINE &amp; สลิป)</p>
+          <p class="helper-text">เช่น คำว่า <strong>ซักผ้า</strong> → หมวด <strong>ของใช้ในบ้าน</strong> (บอทจะใช้กฎนี้ก่อนเสมอ)</p>
+          <div class="inline-add-row inline-add-row-3">
+            <input id="newRuleKeyword" type="text" class="text-input" placeholder="คำศัพท์ เช่น ซักผ้า" />
+            <select id="newRuleType" class="select-input">
+              <option value="expense">รายจ่าย</option>
+              <option value="income">รายรับ</option>
+            </select>
+            <select id="newRuleCategory" class="select-input"></select>
+            <button id="addRuleBtn" type="button" class="btn btn-secondary">+ เพิ่ม</button>
+          </div>
+          <ul id="customRuleList" class="prefs-list"></ul>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="cancelPrefsBtn" type="button" class="btn btn-secondary">ปิด</button>
+        <button id="savePrefsBtn" type="button" class="btn btn-primary">บันทึกการตั้งค่าทั้งหมด</button>
+      </div>
     </div>
   </div>
 
@@ -291,6 +474,6 @@
   <!-- Hover Tooltip for Charts -->
   <div id="chartTooltip" class="chart-tooltip hidden" role="tooltip"></div>
 
-  <script src="app.js?v=20261231b"></script>
+  <script src="app.js?v=20261231c"></script>
 </body>
 </html>

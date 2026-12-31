@@ -434,7 +434,7 @@ class TestSlipAndBankBreakdown(unittest.TestCase):
             slip=slip1, ledger_id="U_NUENG", user_id="U_NUENG", user_name="NuEngKruB"
         )
         self.assertEqual(o_dup["action"], "duplicate_slip")
-        self.assertIn("ถูกบันทึกไปแล้ว", o_dup["reply"])
+        self.assertIn("บันทึกไปแล้ว", o_dup["reply"])
 
         # Add a second slip from SCB
         slip2 = slip_reader.parse_slip_payload(
@@ -480,6 +480,185 @@ class TestSlipAndBankBreakdown(unittest.TestCase):
             text="ลบล่าสุด", ledger_id="U_NUENG", require_prefix=False
         )
         self.assertIsNone(self.repo.find_by_ref_id("U_NUENG", "20261230SCB999"))
+
+
+class TestNewFeaturesPack(unittest.TestCase):
+    def setUp(self) -> None:
+        self.repo = db.SQLiteRepository(":memory:")
+        db.set_repository(self.repo)
+        os.environ["DASHBOARD_URL"] = "https://expense.nuengkrub.com"
+        os.environ.pop("DASHBOARD_PIN", None)
+        os.environ.pop("LINE_CHANNEL_SECRET", None)
+
+    def tearDown(self) -> None:
+        db.set_repository(None)
+
+    def test_edit_transaction_and_date_move(self) -> None:
+        add_resp = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "POST", "path": "/api/transactions"}},
+                "body": json.dumps(
+                    {
+                        "ledger": "U_EDIT",
+                        "type": "expense",
+                        "description": "ค่าซักผ้า",
+                        "category": "รายจ่ายทั่วไป",
+                        "bank": "",
+                        "amount": 160,
+                        "tx_date": "2026-12-10",
+                    }
+                ),
+            },
+            None,
+        )
+        self.assertEqual(add_resp["statusCode"], 201)
+        old_sk = json.loads(add_resp["body"])["transaction"]["sk"]
+
+        edit_resp = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "PUT", "path": "/api/transactions"}},
+                "body": json.dumps(
+                    {
+                        "ledger": "U_EDIT",
+                        "sk": old_sk,
+                        "type": "expense",
+                        "description": "ค่าซักอบรีด",
+                        "category": "ของใช้ในบ้าน",
+                        "bank": "ทีทีบี (ttb)",
+                        "amount": 180,
+                        "tx_date": "2026-11-28",
+                    }
+                ),
+            },
+            None,
+        )
+        self.assertEqual(edit_resp["statusCode"], 200)
+        updated = json.loads(edit_resp["body"])["transaction"]
+        self.assertEqual(updated["amount"], 180.0)
+        self.assertEqual(updated["category"], "ของใช้ในบ้าน")
+        self.assertEqual(updated["bank"], "ทีทีบี (ttb)")
+        self.assertEqual(updated["month"], "2026-11")
+
+        # Old month is now empty, new month contains updated item
+        self.assertEqual(len(self.repo.list_by_prefix("U_EDIT", "2026-12")), 0)
+        self.assertEqual(len(self.repo.list_by_prefix("U_EDIT", "2026-11")), 1)
+
+    def test_custom_rules_multiline_and_budget_alerts_and_emojis(self) -> None:
+        # Save custom category, keyword rule ("ซักผ้า" -> "ของใช้ในบ้าน"), and tight budgets
+        put_resp = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "PUT", "path": "/api/settings"}},
+                "headers": {"X-Ledger-Id": "U_PACK"},
+                "body": json.dumps(
+                    {
+                        "budgets": {
+                            "monthly_total": 1000,
+                            "categories": {"ของใช้ในบ้าน": 200, "เครื่องดื่มและขนม": 100},
+                        },
+                        "custom_categories": [{"name": "ของใช้ในบ้าน", "type": "expense"}],
+                        "custom_rules": [
+                            {"keyword": "ซักผ้า", "category": "ของใช้ในบ้าน", "type": "expense"}
+                        ],
+                    }
+                ),
+            },
+            None,
+        )
+        self.assertEqual(put_resp["statusCode"], 200)
+
+        # Multi-line message triggers custom rule + bank tags + category budget alert + emojis!
+        multi = webhook_handler.process_text_message(
+            text="ค่าซักผ้า 160\nกาแฟ 120 kbank\nค่าทางด่วน 50 scb",
+            ledger_id="U_PACK",
+            user_name="NuEngKruB",
+            require_prefix=False,
+        )
+        self.assertEqual(multi["action"], "recorded")
+        self.assertEqual(multi["count"], 3)
+        self.assertIn("บันทึกครบ 3 รายการแล้ว", multi["reply"])
+        # Custom rule applied to ค่าซักผ้า -> ของใช้ในบ้าน (160/200 = 80% warning!)
+        self.assertIn("ของใช้ในบ้าน", multi["reply"])
+        self.assertIn("⚠️", multi["reply"])
+        # กาแฟ 120 exceeds 100 budget -> 🚨 exceeded alert!
+        self.assertIn("🚨", multi["reply"])
+
+        month = db.now_bangkok().strftime("%Y-%m")
+        s_resp = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "GET", "path": "/api/summary"}},
+                "headers": {"X-Ledger-Id": "U_PACK"},
+                "queryStringParameters": {"month": month},
+            },
+            None,
+        )
+        summary = json.loads(s_resp["body"])
+        self.assertEqual(summary["budget_status"]["overall"]["limit"], 1000.0)
+        cat_status = {c["category"]: c["status"] for c in summary["budget_status"]["categories"]}
+        self.assertEqual(cat_status["ของใช้ในบ้าน"], "warning")
+        self.assertEqual(cat_status["เครื่องดื่มและขนม"], "exceeded")
+
+    def test_yearly_summary_api_csv_and_line_command(self) -> None:
+        self.repo.add_transaction(
+            ledger_id="U_YEAR",
+            tx_type="income",
+            category="เงินเดือนและรายได้",
+            description="เงินเดือน",
+            amount=45000,
+            created_at="2026-01-25T09:00:00+07:00",
+        )
+        self.repo.add_transaction(
+            ledger_id="U_YEAR",
+            tx_type="expense",
+            category="อาหาร",
+            bank="กสิกรไทย (KBANK)",
+            description="ค่าเตี๋ยว",
+            amount=1500,
+            created_at="2026-06-12T12:00:00+07:00",
+        )
+        self.repo.add_transaction(
+            ledger_id="U_YEAR",
+            tx_type="expense",
+            category="เดินทาง",
+            bank="ไทยพาณิชย์ (SCB)",
+            description="ค่าทางด่วน",
+            amount=500,
+            created_at="2026-12-30T10:00:00+07:00",
+        )
+
+        yr_resp = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "GET", "path": "/api/yearly"}},
+                "headers": {"X-Ledger-Id": "U_YEAR"},
+                "queryStringParameters": {"year": "2026"},
+            },
+            None,
+        )
+        self.assertEqual(yr_resp["statusCode"], 200)
+        yr_data = json.loads(yr_resp["body"])
+        self.assertEqual(yr_data["total_income"], 45000.0)
+        self.assertEqual(yr_data["total_expense"], 2000.0)
+        self.assertEqual(len(yr_data["months"]), 12)
+
+        # Full-year CSV export
+        csv_resp = api_handler.lambda_handler(
+            {
+                "requestContext": {"http": {"method": "GET", "path": "/api/export"}},
+                "headers": {"X-Ledger-Id": "U_YEAR"},
+                "queryStringParameters": {"year": "2026"},
+            },
+            None,
+        )
+        self.assertEqual(csv_resp["statusCode"], 200)
+        self.assertIn("expenses-year-2026.csv", csv_resp["headers"]["Content-Disposition"])
+        self.assertIn("ค่าเตี๋ยว", csv_resp["body"])
+        self.assertIn("ค่าทางด่วน", csv_resp["body"])
+
+        # LINE yearly command with Buddhist year 2569 -> 2026
+        line_yr = webhook_handler.process_text_message(
+            text="สรุปปี 2569", ledger_id="U_YEAR", require_prefix=False
+        )
+        self.assertIn("สรุปยอดทั้งปี 2569", line_yr["reply"])
+        self.assertIn("45,000", line_yr["reply"])
 
 
 if __name__ == "__main__":

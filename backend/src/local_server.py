@@ -125,6 +125,9 @@ class LocalDevHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._handle_request("POST")
 
+    def do_PUT(self) -> None:
+        self._handle_request("PUT")
+
     def do_DELETE(self) -> None:
         self._handle_request("DELETE")
 

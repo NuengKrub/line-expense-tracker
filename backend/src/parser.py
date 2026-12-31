@@ -37,6 +37,11 @@ COMMAND_MAP: dict[str, str] = {
     "ยอดธนาคาร": "summary_banks",
     "bank": "summary_banks",
     "banks": "summary_banks",
+    "สรุปปี": "summary_year",
+    "สรุปปีนี้": "summary_year",
+    "รายปี": "summary_year",
+    "year": "summary_year",
+    "yearly": "summary_year",
     "ลบ": "undo",
     "ลบล่าสุด": "undo",
     "ยกเลิก": "undo",
@@ -400,8 +405,76 @@ def get_configured_prefixes() -> tuple[str, ...]:
     return prefixes or DEFAULT_PREFIXES
 
 
-def classify_category(tx_type: TxType, description: str, suggested: str = "") -> str:
-    """Classify category using keyword rules first, falling back to AI suggestion or default."""
+CATEGORY_EMOJIS: dict[str, str] = {
+    "อาหาร": "🍜",
+    "เครื่องดื่มและขนม": "☕",
+    "เดินทาง": "🚗",
+    "ครอบครัว": "👨‍👩‍👧",
+    "บิลและที่อยู่อาศัย": "🏠",
+    "สุขภาพ": "💊",
+    "ช้อปปิ้ง": "🛍️",
+    "รายจ่ายทั่วไป": "🧾",
+    "เงินเดือนและรายได้": "💼",
+    "เงินออมและเงินฝาก": "🐷",
+    "รายรับอื่นๆ": "✨",
+}
+
+
+def get_category_emoji(category: str) -> str:
+    return CATEGORY_EMOJIS.get((category or "").strip(), "🏷️")
+
+
+def get_amount_emoji(tx_type: TxType, amount: Decimal | float | int) -> str:
+    val = Decimal(str(amount))
+    if tx_type == "income":
+        if val >= Decimal("10000"):
+            return "🤑🎉"
+        if val >= Decimal("1000"):
+            return "💰✨"
+        return "💵😊"
+    # expense tiers
+    if val >= Decimal("5000"):
+        return "💸😱"
+    if val >= Decimal("1000"):
+        return "💸😅"
+    if val >= Decimal("200"):
+        return "💳📝"
+    return "🪙✨"
+
+
+def _match_custom_rule(
+    description: str,
+    custom_rules: list[dict[str, str]] | None,
+) -> dict[str, str] | None:
+    if not custom_rules:
+        return None
+    lowered = (description or "").lower()
+    # Check longer keywords first so specific phrases win over short substrings
+    ordered = sorted(
+        (r for r in custom_rules if (r.get("keyword") or "").strip()),
+        key=lambda r: len(r["keyword"].strip()),
+        reverse=True,
+    )
+    for rule in ordered:
+        kw = rule["keyword"].strip().lower()
+        if kw and kw in lowered:
+            return rule
+    return None
+
+
+def classify_category(
+    tx_type: TxType,
+    description: str,
+    suggested: str = "",
+    *,
+    custom_rules: list[dict[str, str]] | None = None,
+    custom_categories: list[dict[str, str]] | None = None,
+) -> str:
+    """Classify category using user's custom rules first, then built-in rules, then AI suggestion."""
+    matched_custom = _match_custom_rule(description, custom_rules)
+    if matched_custom and (matched_custom.get("category") or "").strip():
+        return matched_custom["category"].strip()
+
     lowered = (description or "").lower()
     rules = INCOME_CATEGORY_RULES if tx_type == "income" else EXPENSE_CATEGORY_RULES
     for category, keywords in rules:
@@ -410,16 +483,30 @@ def classify_category(tx_type: TxType, description: str, suggested: str = "") ->
         if any(kw in lowered for kw in keywords):
             return category
 
-    if suggested and suggested in VALID_CATEGORIES:
+    allowed = set(VALID_CATEGORIES)
+    if custom_categories:
+        allowed.update(
+            (c.get("name") or "").strip() for c in custom_categories if (c.get("name") or "").strip()
+        )
+    if suggested and suggested in allowed:
         return suggested
     return "รายรับอื่นๆ" if tx_type == "income" else "รายจ่ายทั่วไป"
 
 
-def _classify_tx_type(prefix: str, description: str) -> TxType:
+def _classify_tx_type(
+    prefix: str,
+    description: str,
+    *,
+    custom_rules: list[dict[str, str]] | None = None,
+) -> TxType:
     if prefix == "+":
         return "income"
     if prefix == "-":
         return "expense"
+
+    matched_custom = _match_custom_rule(description, custom_rules)
+    if matched_custom and matched_custom.get("type") in ("income", "expense"):
+        return matched_custom["type"]  # type: ignore[return-value]
 
     lowered = description.lower()
     if any(kw in lowered for kw in INCOME_KEYWORDS):
@@ -442,8 +529,10 @@ def parse_message(
     prefixes: tuple[str, ...] | None = None,
     *,
     require_prefix: bool = True,
+    custom_rules: list[dict[str, str]] | None = None,
+    custom_categories: list[dict[str, str]] | None = None,
 ) -> ParseResult:
-    """Parse a raw LINE text message (with optional trailing bank tag)."""
+    """Parse a single LINE text message line (with optional trailing bank tag and custom rules)."""
     if not text:
         return None
 
@@ -481,7 +570,6 @@ def parse_message(
     # 3. Match description + trailing amount
     match = AMOUNT_TAIL_RE.match(body_without_bank)
     if not match and bank:
-        # Retry with full body in case the trailing token was part of the description
         match = AMOUNT_TAIL_RE.match(body)
         bank = ""
 
@@ -501,8 +589,13 @@ def parse_message(
     if amount <= 0:
         return None
 
-    tx_type = _classify_tx_type(matched_prefix, description)
-    category = classify_category(tx_type, description)
+    tx_type = _classify_tx_type(matched_prefix, description, custom_rules=custom_rules)
+    category = classify_category(
+        tx_type,
+        description,
+        custom_rules=custom_rules,
+        custom_categories=custom_categories,
+    )
 
     return ParsedTransaction(
         kind="transaction",
