@@ -228,7 +228,8 @@ async function apiFetch(path, options = {}) {
   }
   if (res.status === 403) {
     const err = await res.json().catch(() => ({}));
-    showPrivateGate(err.error || "");
+    const suffix = err.reason ? ` (${err.reason})` : "";
+    showPrivateGate((err.error || "") + suffix);
     throw new Error("Forbidden");
   }
   if (!res.ok) {

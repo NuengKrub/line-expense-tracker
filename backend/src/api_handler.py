@@ -94,8 +94,14 @@ def _resolve_authorized_ledger(
 
     if signing_secret and not is_local_dev:
         if not ledger_id or not verify_ledger_signature(ledger_id, sig):
+            reason = (
+                "missing_ledger"
+                if not ledger_id
+                else ("missing_sig" if not sig else "sig_mismatch")
+            )
             logger.warning(
-                "Ledger auth rejected: has_ledger=%s has_sig=%s sig_len=%d",
+                "Ledger auth rejected: reason=%s has_ledger=%s has_sig=%s sig_len=%d",
+                reason,
                 bool(ledger_id),
                 bool(sig),
                 len(sig),
@@ -105,6 +111,7 @@ def _resolve_authorized_ledger(
                 {
                     "error": "กรุณาเปิดหน้านี้จากปุ่ม 'เปิดตาราง/กราฟ' ในแชท LINE บอท N-save ของคุณเท่านั้น",
                     "code": "LEDGER_SIG_REQUIRED",
+                    "reason": reason,
                 },
             )
         return ledger_id, None

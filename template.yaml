@@ -133,6 +133,9 @@ Resources:
     Properties:
       CodeUri: backend/src/
       Handler: api_handler.lambda_handler
+      Environment:
+        Variables:
+          LINE_CHANNEL_SECRET: !Ref LineChannelSecret
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref TransactionsTable
