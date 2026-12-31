@@ -210,7 +210,18 @@ async function apiFetch(path, options = {}) {
     headers["Content-Type"] = "application/json";
   }
 
-  const res = await fetch(apiUrl(path), { ...options, headers });
+  // Also attach ledger & sig in query string so proxies that filter custom X-* headers still pass them
+  let fullUrl = apiUrl(path);
+  if (state.ledger || state.sig) {
+    const sep = fullUrl.includes("?") ? "&" : "?";
+    const extra = new URLSearchParams();
+    if (state.ledger && !fullUrl.includes("ledger=")) extra.set("ledger", state.ledger);
+    if (state.sig && !fullUrl.includes("sig=")) extra.set("sig", state.sig);
+    const qs = extra.toString();
+    if (qs) fullUrl += `${sep}${qs}`;
+  }
+
+  const res = await fetch(fullUrl, { ...options, headers });
   if (res.status === 401) {
     openSettingsModal("ต้องใส่ Dashboard PIN ที่ถูกต้องเพื่อเข้าถึงข้อมูล");
     throw new Error("Unauthorized");
@@ -817,25 +828,17 @@ function initEvents() {
 
   // Capture personal signed credentials (?ledger=...&sig=...) from LINE bot link
   const urlParams = new URLSearchParams(window.location.search);
-  let urlHadCreds = false;
   if (urlParams.get("token")) {
     state.pin = urlParams.get("token");
     localStorage.setItem("expense_dashboard_pin", state.pin);
-    urlHadCreds = true;
   }
   if (urlParams.get("ledger")) {
     state.ledger = urlParams.get("ledger");
     localStorage.setItem("expense_ledger_id", state.ledger);
-    urlHadCreds = true;
   }
   if (urlParams.get("sig")) {
     state.sig = urlParams.get("sig");
     localStorage.setItem("expense_ledger_sig", state.sig);
-    urlHadCreds = true;
-  }
-  // Remove sensitive query params from address bar once stored locally
-  if (urlHadCreds && window.history && window.history.replaceState) {
-    window.history.replaceState({}, document.title, window.location.pathname);
   }
 }
 

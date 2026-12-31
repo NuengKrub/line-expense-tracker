@@ -21,6 +21,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import os
 import re
 from decimal import Decimal, InvalidOperation
@@ -31,6 +32,7 @@ from config import get_setting, get_signing_secret, verify_ledger_signature
 from db import _previous_months, compute_summary, get_repository, now_bangkok
 from webhook_handler import process_text_message
 
+logger = logging.getLogger(__name__)
 MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 
 
@@ -92,6 +94,12 @@ def _resolve_authorized_ledger(
 
     if signing_secret and not is_local_dev:
         if not ledger_id or not verify_ledger_signature(ledger_id, sig):
+            logger.warning(
+                "Ledger auth rejected: has_ledger=%s has_sig=%s sig_len=%d",
+                bool(ledger_id),
+                bool(sig),
+                len(sig),
+            )
             return None, _json_response(
                 403,
                 {
